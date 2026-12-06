@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from conftest import EXAMPLE, load_case
-from ems.adapter import build_slots, plan_attributes, running_action
+from ems.adapter import LOAD_FACTOR, build_slots, plan_attributes, running_action
 from ems.core.explanation import create_plan
 from ems.core.forecast import PV_EFFICIENCY, prepare
 from ems.core.model import Action, Battery, Tariff
@@ -44,7 +44,7 @@ def test_horizon_from_current_quarter_to_end_of_prices(ha_states):
 def test_load_from_profile_times_factor(ha_states):
     profile = ha_states["sensor.load_profile"]["attributes"]["profil"]
     s = slots_from(ha_states)[0]
-    assert s.load_kw == pytest.approx(profile[22] / 1000 * 1.1)
+    assert s.load_kw == pytest.approx(profile[22] / 1000 * LOAD_FACTOR)
 
 
 def test_noon_pv_converted_to_ac_with_p10(ha_states):
@@ -170,7 +170,7 @@ def test_plan_blocks_are_the_blocks_of_the_attribute(ha_states):
     assert blocks and attr["aktionen"] == [b.as_attribute() for b in blocks]
     assert list(attr["aktionen"][0]) == [
         "von", "bis", "was", "kwh", "ct", "wert_ct", "fuer_ct", "vorteil",
-        "spart", "netz_kwh", "kurz", "grund", "rechnung",
+        "spart", "netz_kwh", "kurz", "grund", "rechnung", "von_hand",
     ]  # fmt: skip
     for b in blocks:
         assert b.end_ms - b.start_ms >= 900_000

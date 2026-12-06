@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from conftest import scenario
 from custom_components.ems.core.explanation import create_plan, hold_when_full
 from custom_components.ems.core.model import Action, Battery, Slot, Tariff
 from custom_components.ems.core.optimizer import plan_with_value
@@ -67,3 +68,17 @@ def test_ct_comparison_keeps_a_visible_difference():
 
     assert _distinct_ct(12.4, 10.6) == ("12", "11")
     assert _distinct_ct(11.4, 11.0) == ("11,4", "11,0")
+
+
+def test_a_manual_stop_is_its_own_block_with_what_it_costs(battery, tariff):
+    """Discharging stopped by hand for an hour at 66 ct: the plan holds there, marks the block as the
+    user's and says what the stop costs; a hold the plan wants anyway after it stays the plan's block."""
+    slots = scenario((4, 66, 0.0, 1.0), (4, 40, 0.0, 1.0), (8, 80, 0.0, 1.0))
+    plan = create_plan(slots, 3.0, battery, tariff, stop_slots=4)
+    assert plan.actions[:4] == [Action.HOLD] * 4
+    manual = [b for b in plan.blocks if b.manual]
+    assert [(b.first, b.until) for b in manual] == [(0, 4)]
+    assert manual[0].reason.startswith("Von Hand gestoppt: der Akku hebt seine Ladung bis ")
+    assert "der Stopp" in manual[0].calculation
+    assert all(not b.manual and b.first >= 4 for b in plan.blocks if b not in manual)
+    assert not create_plan(slots, 3.0, battery, tariff).blocks[0].manual

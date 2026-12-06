@@ -11,9 +11,11 @@ from hypothesis import strategies as st
 
 from conftest import load_case, scenario
 from ems.core.model import BATTERY_OLD_PLANNER, DT_H, Action, Battery, Slot, Tariff
-from ems.core.simulation import STANDBY_PV_KW, idle_standby, simulate, step, step_vector
+from ems.core.simulation import STANDBY_PV_KW, day_draw, idle_standby, simulate, step, step_vector
 
 EPS = 1e-9
+DRAW = Battery().standby_kw * DT_H
+"""The inverter's own draw in a quarter hour with PV (simulation.day_draw)."""
 
 
 # --- einzelne Viertelstunden -------------------------------------------------------------------
@@ -29,11 +31,24 @@ def test_normal_covers_demand_from_battery(battery, tariff):
     assert s.e_after == pytest.approx(5.0 - 0.5 / battery.efficiency_discharge - sb)
 
 
-def test_no_standby_from_battery_during_day(battery, tariff):
+def test_inverter_draw_during_day_is_part_of_the_demand(battery, tariff):
+    """With PV the inverter's own draw is not in the PV efficiency: when the PV does not cover the house,
+    the battery supplies it along with the consumption (measured 2026-11/12, weak winter PV)."""
     (slot,) = scenario((1, 50, 0.5, 2.5))  # PV running, 0.5 kWh demand
     s = step(5.0, slot, Action.NORMAL, battery, tariff)
-    assert s.standby_kwh == 0
-    assert s.discharged_kwh == pytest.approx(0.5 / battery.efficiency_discharge)
+    assert s.standby_kwh == 0  # the night standby is not booked separately
+    assert s.discharged_kwh == pytest.approx((0.5 + DRAW) / battery.efficiency_discharge)
+
+
+def test_day_draw_only_with_pv_and_not_while_grid_charging(battery):
+    """While grid charging the draw is in the grid-charge efficiency, which was measured while charging."""
+    night, day = scenario((1, 50, 0.0, 1.0), (1, 50, 1.0, 1.0))
+    assert day_draw(night, battery, Action.NORMAL) == 0
+    assert day_draw(day, battery, Action.NORMAL) == pytest.approx(battery.standby_kw * DT_H)
+    assert day_draw(day, battery, Action.HOLD) == pytest.approx(battery.standby_kw * DT_H)
+    full_power = battery.grid_charge_kw * DT_H
+    assert day_draw(day, battery, Action.GRID_CHARGE, in_ac=full_power) == 0
+    assert day_draw(day, battery, Action.GRID_CHARGE, in_ac=0.0) == pytest.approx(battery.standby_kw * DT_H)
 
 
 def test_held_without_pv_draws_the_inverter_from_the_grid(battery, tariff):
@@ -46,11 +61,11 @@ def test_held_without_pv_draws_the_inverter_from_the_grid(battery, tariff):
     assert s.import_kwh == pytest.approx(0.5 + 0.062 * DT_H)
 
 
-def test_held_with_pv_draws_nothing_extra(battery, tariff):
-    """With PV the PV covers the inverter: import is the part of consumption PV does not cover."""
+def test_held_with_pv_imports_the_uncovered_part_and_the_draw(battery, tariff):
+    """With PV not covering the house, the grid supplies the rest of the consumption and the inverter."""
     (slot,) = scenario((1, 50, 0.5, 2.0))
     s = step(5.0, slot, Action.HOLD, battery, tariff)
-    assert s.import_kwh == pytest.approx((2.0 - 0.5) * DT_H)
+    assert s.import_kwh == pytest.approx((2.0 - 0.5) * DT_H + DRAW)
 
 
 def test_full_battery_in_grid_charge_idles_like_a_hold(battery, tariff):
@@ -98,20 +113,20 @@ def test_hold_keeps_the_content(battery, tariff):
 
 def test_hold_lets_pv_charge(battery, tariff):
     """Hold via the discharge limit: PV surplus still goes into the battery."""
-    (slot,) = scenario((1, 50, 3.0, 1.0))  # 0.5 kWh surplus
+    (slot,) = scenario((1, 50, 3.0, 1.0))  # 0.5 kWh surplus, minus the inverter's draw
     normal = step(5.0, slot, Action.NORMAL, battery, tariff)
     held = step(5.0, slot, Action.HOLD, battery, tariff)
     assert held == replace(normal, action=Action.HOLD)
-    assert held.e_after == pytest.approx(5.0 + 0.5 * battery.efficiency_charge)
+    assert held.e_after == pytest.approx(5.0 + (0.5 - DRAW) * battery.efficiency_charge)
     assert held.feed_in_kwh == pytest.approx(0.0)
 
 
 def test_full_battery_exports(battery):
     tariff = Tariff(feed_in_ct=8.0)
-    (slot,) = scenario((1, 50, 5.0, 1.0))  # 1 kWh surplus
+    (slot,) = scenario((1, 50, 5.0, 1.0))  # 1 kWh surplus, minus the inverter's draw
     s = step(battery.e_max, slot, Action.NORMAL, battery, tariff)
-    assert s.feed_in_kwh == pytest.approx(1.0)
-    assert s.cost_ct == pytest.approx(-8.0)
+    assert s.feed_in_kwh == pytest.approx(1.0 - DRAW)
+    assert s.cost_ct == pytest.approx(-8.0 * (1.0 - DRAW))
 
 
 def test_grid_charge_at_full_power(battery, tariff):
@@ -148,13 +163,13 @@ def test_wear_counts_per_kwh_taken(tariff):
 
 
 def test_spike_passes_battery_when_normal(battery, tariff):
-    """1 kW mean surplus plus 1 kW spike: 0.5 kWh in, 0.25 kWh out, no grid."""
+    """1 kW mean surplus (less the inverter's draw) plus 1 kW spike: ~0.5 kWh in, 0.25 kWh out, no grid."""
     (slot,) = scenario((1, 50, 3.0, 2.0, 1.0))
     s = step(5.0, slot, Action.NORMAL, battery, tariff)
     assert s.import_kwh == pytest.approx(0.0)
     assert s.feed_in_kwh == pytest.approx(0.0)
     assert s.e_after == pytest.approx(
-        5.0 + 0.5 * battery.efficiency_charge - 0.25 / battery.efficiency_discharge
+        5.0 + (0.5 - DRAW) * battery.efficiency_charge - 0.25 / battery.efficiency_discharge
     )
 
 
@@ -162,7 +177,7 @@ def test_spike_comes_from_grid_when_holding(battery, tariff):
     (slot,) = scenario((1, 50, 3.0, 2.0, 1.0))
     s = step(5.0, slot, Action.HOLD, battery, tariff)
     assert s.import_kwh == pytest.approx(0.25)
-    assert s.e_after == pytest.approx(5.0 + 0.5 * battery.efficiency_charge)
+    assert s.e_after == pytest.approx(5.0 + (0.5 - DRAW) * battery.efficiency_charge)
     assert s.cost_ct == pytest.approx(0.25 * 50)
 
 
@@ -171,7 +186,7 @@ def test_hold_charges_from_spikes_during_import(battery, tariff):
     (slot,) = scenario((1, 50, 1.0, 2.0, 0.4))
     s = step(5.0, slot, Action.HOLD, battery, tariff)
     assert s.e_after == pytest.approx(5.0 + 0.1 * battery.efficiency_charge)
-    assert s.import_kwh == pytest.approx(0.25 + 0.1)
+    assert s.import_kwh == pytest.approx(0.25 + 0.1 + DRAW)
 
 
 def test_grid_charge_spike_comes_from_grid(battery, tariff):
@@ -179,7 +194,7 @@ def test_grid_charge_spike_comes_from_grid(battery, tariff):
     (slot,) = scenario((1, 50, 3.0, 2.0, 1.0))
     s = step(battery.e_max, slot, Action.GRID_CHARGE, battery, tariff)
     assert s.import_kwh == pytest.approx(0.25)
-    assert s.feed_in_kwh == pytest.approx(0.5)
+    assert s.feed_in_kwh == pytest.approx(0.5 - DRAW)  # idle, so the inverter's draw comes out of the PV
 
 
 def test_no_pv_no_spike():
@@ -246,7 +261,12 @@ def test_energy_balance(plan):
         grid = s.import_kwh - s.feed_in_kwh
         idle = idle_standby(slot, s.action, battery, in_ac_kwh)
         assert grid == pytest.approx(
-            (slot.load_kw - slot.pv_kw) * DT_H + in_ac_kwh - out_ac_kwh + idle, abs=1e-9
+            (slot.load_kw - slot.pv_kw) * DT_H
+            + day_draw(slot, battery, s.action, in_ac_kwh)
+            + in_ac_kwh
+            - out_ac_kwh
+            + idle,
+            abs=1e-9,
         )
         assert -EPS <= s.idle_grid_kwh <= idle + EPS
         assert s.import_kwh >= -EPS and s.feed_in_kwh >= -EPS and in_ac_kwh >= -EPS
@@ -361,11 +381,14 @@ def test_full_battery_waits_the_same_in_grid_charge_and_hold(raw):
 
 @given(slot_st, contents_st)
 def test_idle_draw_never_exceeds_the_hold_draw(raw, contents):
-    """Grid charging draws the idle standby only for the part of the quarter hour it does not charge."""
+    """Grid charging draws the idle standby (without PV) or the day draw (with PV) only for the part of the
+    quarter hour it does not charge."""
     (slot,) = scenario((1, *raw))
     battery = Battery()
     for e in contents:
         s = step(e, slot, Action.GRID_CHARGE, battery, Tariff())
         in_ac = (s.e_after - s.e_before) / battery.efficiency_grid_charge
         idle = idle_standby(slot, Action.GRID_CHARGE, battery, in_ac)
+        draw = day_draw(slot, battery, Action.GRID_CHARGE, in_ac)
         assert -EPS <= idle <= battery.hold_standby_kw * DT_H + EPS
+        assert -EPS <= draw <= battery.standby_kw * DT_H + EPS

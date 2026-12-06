@@ -17,19 +17,40 @@ STANDBY_PV_KW = 0.05
 """Below this PV power the battery supplies the inverter (at night)."""
 
 
-def idle_standby(slot: Slot, action: Action, battery: Battery, in_ac: float = 0.0) -> float:
+def day_draw(slot: Slot, battery: Battery, action: Action, in_ac=0.0):
+    """kWh the inverter draws for itself in a quarter hour with PV. It is the same standby as at night,
+    but it is not in the PV efficiency: it comes out of the PV, and when the PV does not cover the house,
+    from the battery (normal) or the grid (hold). Fitted 2026-11-02 to 2026-12-05 on 655 quarter hours
+    with PV: PV DC × 0.995 (forecast.PV_EFFICIENCY) minus 98 W; the old flat 0.964 overrated weak winter PV
+    by 70-90 W. While grid charging the draw is in the grid-charge efficiency (measured while charging),
+    so it only counts for the part of the quarter hour that charges nothing (in_ac = AC energy charged;
+    a full battery then costs the same as a hold). Works on arrays of in_ac, too."""
+    if slot.pv_kw < STANDBY_PV_KW:
+        return 0.0
+    if action is Action.GRID_CHARGE:
+        return battery.standby_kw * DT_H * idle_share(in_ac, battery)
+    return battery.standby_kw * DT_H
+
+
+def idle_share(in_ac, battery: Battery):
+    """Part of the quarter hour in which grid charging charges nothing, 0..1 (works on arrays, too)."""
+    full_kwh = battery.grid_charge_kw * DT_H
+    if full_kwh <= 0:
+        return 1.0 + 0.0 * in_ac
+    return np.clip(1.0 - in_ac / full_kwh, 0.0, 1.0)
+
+
+def idle_standby(slot: Slot, action: Action, battery: Battery, in_ac=0.0):
     """kWh the inverter draws from the grid in this quarter hour because the battery idles without PV:
     held, or full during grid charging (for the part of the quarter hour it charges nothing; not measured
     separately, assumed like the hold with Forced mode + Stop). While charging or discharging the
-    inverter's own draw is in the efficiencies, with PV the PV covers it."""
+    inverter's own draw is in the efficiencies; with PV it is day_draw."""
     if slot.pv_kw >= STANDBY_PV_KW:
         return 0.0
     if action is Action.HOLD:
         return battery.hold_standby_kw * DT_H
     if action is Action.GRID_CHARGE:
-        full_kwh = battery.grid_charge_kw * DT_H
-        idle = 1.0 - in_ac / full_kwh if full_kwh > 0 else 1.0
-        return battery.hold_standby_kw * DT_H * min(max(idle, 0.0), 1.0)
+        return battery.hold_standby_kw * DT_H * idle_share(in_ac, battery)
     return 0.0
 
 
@@ -39,26 +60,30 @@ def step(e: float, slot: Slot, action: Action, battery: Battery, tariff: Tariff)
     Uses gross flows: the import part and the surplus part of the quarter hour, both increased by
     the spike. The surplus charges first, then the battery covers the import (not with HOLD).
     Without a spike one of the two parts is zero."""
-    demand = (slot.load_kw - slot.pv_kw) * DT_H  # > 0: import needed, < 0: PV surplus
     discharged = 0.0
     standby = 0.0
     grid_charged = 0.0
-
     spike = slot.spike_kw * DT_H
-    part_import = max(demand, 0.0) + spike
-    part_surplus = max(-demand, 0.0) + spike
 
     if action is Action.GRID_CHARGE:
         # Battery charges at a fixed power, first from surplus, the rest from the grid; it never
         # discharges, so consumption spikes come from the grid
         eta = battery.efficiency_grid_charge
         in_ac = max(min(battery.grid_charge_kw * DT_H, (battery.e_max - e) / eta), 0.0)
+        demand = (slot.load_kw - slot.pv_kw) * DT_H + float(day_draw(slot, battery, action, in_ac))
+        part_import = max(demand, 0.0) + spike
+        part_surplus = max(-demand, 0.0) + spike
         grid_charged = max(in_ac - part_surplus, 0.0)
         e_new = e + in_ac * eta
         grid_import = part_import + grid_charged
         feed_in = max(part_surplus - in_ac, 0.0)
-        idle = idle_standby(slot, action, battery, in_ac)
+        idle = float(idle_standby(slot, action, battery, in_ac))
     else:
+        demand = (slot.load_kw - slot.pv_kw) * DT_H + day_draw(
+            slot, battery, action
+        )  # > 0 import, < 0 surplus
+        part_import = max(demand, 0.0) + spike
+        part_surplus = max(-demand, 0.0) + spike
         eta_c = battery.efficiency_charge
         in_ac = max(min(part_surplus, battery.charge_kw * DT_H, (battery.e_max - e) / eta_c), 0.0)
         e_charged = e + in_ac * eta_c
@@ -150,26 +175,25 @@ def step_vector(
     """Like `step`, but for many battery contents at once. Returns (content after, cost ct).
 
     Must compute exactly the same as `step` (checked in test_simulation.py)."""
-    demand = (slot.load_kw - slot.pv_kw) * DT_H
     spike = slot.spike_kw * DT_H
-    part_import = max(demand, 0.0) + spike
-    part_surplus = max(-demand, 0.0) + spike
     if action is Action.GRID_CHARGE:
         eta = battery.efficiency_grid_charge
         in_ac = np.maximum(np.minimum(battery.grid_charge_kw * DT_H, (battery.e_max - e) / eta), 0.0)
+        demand = (slot.load_kw - slot.pv_kw) * DT_H + day_draw(slot, battery, action, in_ac)
+        part_import = np.maximum(demand, 0.0) + spike
+        part_surplus = np.maximum(-demand, 0.0) + spike
         from_grid = np.maximum(in_ac - part_surplus, 0.0)
         e_new = e + in_ac * eta
-        if slot.pv_kw >= STANDBY_PV_KW or battery.grid_charge_kw * DT_H <= 0:
-            idle = np.full_like(e, idle_standby(slot, action, battery))
-        else:
-            share = np.clip(1.0 - in_ac / (battery.grid_charge_kw * DT_H), 0.0, 1.0)
-            idle = battery.hold_standby_kw * DT_H * share
+        idle = idle_standby(slot, action, battery, in_ac)
         feed_in = np.maximum(part_surplus - in_ac, 0.0)
         covered = np.minimum(idle, feed_in)
         cost = (part_import + from_grid + idle - covered) * slot.price_ct - (
             feed_in - covered
         ) * tariff.feed_in_ct
         return e_new, cost
+    demand = (slot.load_kw - slot.pv_kw) * DT_H + day_draw(slot, battery, action)
+    part_import = max(demand, 0.0) + spike
+    part_surplus = max(-demand, 0.0) + spike
     eta_c = battery.efficiency_charge
     in_ac = np.maximum(
         np.minimum(np.minimum(part_surplus, battery.charge_kw * DT_H), (battery.e_max - e) / eta_c), 0.0
@@ -198,7 +222,8 @@ def step_vector(
 def flows(step_: Step, slot: Slot, battery: Battery) -> dict[str, float]:
     """Energy flows of one quarter hour in kW (average), for display.
 
-    pv_house + battery_house + grid_house = consumption; pv_house + pv_battery + pv_grid = PV;
+    pv_house + battery_house + grid_house = consumption; pv_house + pv_battery + pv_grid = PV minus the
+    part of the inverter's draw the PV covers (day_draw, not shown as a flow);
     grid_battery = from the grid into the battery."""
     eta_in = (
         battery.efficiency_grid_charge if step_.action is Action.GRID_CHARGE else battery.efficiency_charge
@@ -209,6 +234,15 @@ def flows(step_: Step, slot: Slot, battery: Battery) -> dict[str, float]:
     # the inverter's own draw while idle is not consumption (like the battery's standby above)
     grid_house = max(step_.import_kwh - grid_battery - step_.idle_grid_kwh, 0.0)
     load = slot.load_kw * DT_H
+    # the inverter's draw with PV is not consumption either: the part the PV does not cover came from the
+    # battery (normal) or the grid
+    draw = float(day_draw(slot, battery, step_.action, in_ac_kwh))
+    uncovered = min(max(load + draw - slot.pv_kw * DT_H, 0.0), draw)
+    if step_.action is Action.NORMAL:
+        from_battery = min(uncovered, battery_house)
+        battery_house -= from_battery
+        uncovered -= from_battery
+    grid_house = max(grid_house - uncovered, 0.0)
     return {
         k: round(v / DT_H, 2)
         for k, v in {

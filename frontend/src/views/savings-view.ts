@@ -17,6 +17,8 @@ export interface Booked {
   was: string;
   kwh: number;
   betrag: number;
+  /** A manual stop (ems.entladung_stoppen), not a block of the plan. */
+  von_hand?: boolean;
 }
 
 /** What the plan expected to save on a calendar day, noted the afternoon before. */
@@ -311,7 +313,9 @@ export class EmsSavingsView extends LitElement {
                         <td>
                           ${b.was === "k"
                             ? html`<span class="pill">Korrektur</span>`
-                            : html`<span class="pill" style=${pillColor(b.was)}>${a.name}</span>`}
+                            : html`<span class="pill" style=${pillColor(b.was)}>${a.name}</span>${b.von_hand
+                                  ? html` <span class="muted small">von Hand</span>`
+                                  : nothing}`}
                         </td>
                         <td class="num">${b.was === "k" ? "" : `${num(b.kwh, 1)} kWh`}</td>
                         <td class="num">${eur(b.betrag)}</td>

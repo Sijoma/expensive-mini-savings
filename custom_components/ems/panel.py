@@ -44,6 +44,7 @@ SENSORS = {
 OWN = {
     "modus": ("select", "ems_modus_akku"),
     "freigabe": ("binary_sensor", "ems_akku_freigabe_offen"),
+    "entladestopp": ("binary_sensor", "ems_entladestopp"),
     "soll": ("sensor", "ems_akku_soll"),
     "ersparnis": ("sensor", "ems_ersparnis"),
     "ersparnis_prognose": ("sensor", "ems_prognose_ersparnis"),

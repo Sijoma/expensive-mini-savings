@@ -30,8 +30,11 @@ FLOWS = ("pv_house", "battery_house", "grid_house", "pv_battery", "pv_grid", "gr
 QUARTER_MS = 900_000
 P10_SHARE = 0.15
 """PV forecast: 85 % mean + 15 % P10."""
-LOAD_FACTOR = 1.1
-"""Factor on the load profile. Did better than 1.0 in the backtest."""
+LOAD_FACTOR = 0.95
+"""Factor on the load profile. The learned profile forecast ~4 % too much consumption (2026-11-08 to 12-05);
+0.95 removes that. In the backtest with the recorded live forecasts (backtest.run --modes recorded) it saved
+15.67 EUR against 14.55 EUR with the old 1.1 on 24 days, with 16 h less grid charging, and was robust to the
+PV factor. The old 1.1 only looked better while the PV forecast was perfect (mode profile)."""
 
 
 def ct_from_eur(eur_per_kwh: float) -> float:
@@ -140,6 +143,9 @@ class PlanBlock:
     """Shorter than 30 min."""
     reason: str = ""
     calculation: str = ""
+    manual: bool = False
+    """A hold because discharging is stopped by hand (ems.entladung_stoppen), not the plan's decision:
+    never run, offered or booked as a plan block."""
 
     def as_attribute(self) -> dict[str, Any]:
         return {
@@ -156,6 +162,7 @@ class PlanBlock:
             "kurz": self.short,
             "grund": self.reason,
             "rechnung": self.calculation,
+            "von_hand": self.manual,
         }
 
 
@@ -179,6 +186,7 @@ def plan_blocks(plan: Plan, battery: Battery) -> list[PlanBlock]:
             short=(b.until - b.first) * DT_H < 0.5,
             reason=b.reason,
             calculation=b.calculation,
+            manual=b.manual,
         )
         for b in plan.blocks
     ]

@@ -26,13 +26,14 @@ The name is honest: on a 10 kWh battery with a dynamic tariff the savings are re
 ## How it works
 
 1. **Slots.** One quarter hour each, from now to the end of the known prices: price, PV forecast
-   (85 % mean + 15 % P10, converted DC → AC), expected consumption (learned hourly profile × 1.1) and a
+   (85 % mean + 15 % P10, converted DC → AC at 99.5 %), expected consumption (learned hourly profile × 0.95) and a
    **spike**: power that flows back and forth within the quarter hour (heat pump starting, cooking,
    clouds, forecast errors).
 2. **Simulation** (`core/simulation.py`). Battery physics with gross flows, measured efficiencies
    (PV → battery 98 %, grid → battery 96.1 %, battery → house 97.5 %) and the inverter's standby draw
    (98 W while discharging without PV; 62 W from the grid while the battery is held, or full during grid
-   charging, without PV). *Hold* lets PV keep charging; without PV it runs as forced mode + stop.
+   charging, without PV; with PV the same 98 W come out of the PV first, then from the battery or grid, which
+   matters with weak winter PV). *Hold* lets PV keep charging; without PV it runs as forced mode + stop.
 3. **Optimizer** (`core/optimizer.py`). Dynamic programming over battery content × time: per quarter hour
    the cheapest of *normal*, *hold*, *grid charge*, including wear (ct per kWh taken out), a residual value
    for the energy left at the end, a 30-minute minimum hold and a small fee per switch against toggling.
@@ -163,9 +164,10 @@ in the store are written once.
 | `select.ems_modus_akku` | `Nur planen` / `Mit Freigabe` / `Automatisch` | – |
 | `select.ems_modus_waermepumpe` | heat pump PV boost: `Nur planen` / `Automatisch` (only with `wp_verstaerkt`) | – |
 | `sensor.ems_waermepumpe_soll` | what the boost rules want now (`PV-Boost` / `Normal`) | `ist` (`PV-Boost`, `Normal`, `Gesperrt`, `Nicht erreichbar`), `gesetzt`, `grund`, `modus`, `alte_automation_aktiv` |
-| `sensor.ems_akku_soll` | what runs at the battery now (after mode and approval) | `ist` (inverter), `gesetzt` (last set by the EMS), `plan_aktuell` |
+| `sensor.ems_akku_soll` | what runs at the battery now (after mode and approval) | `ist` (inverter), `gesetzt` (last set by the EMS), `plan_aktuell`, `von_hand` (the hold comes from a manual stop) |
 | `binary_sensor.ems_akku_freigabe_offen` | something waits for approval | `aktionen`, `freigegeben_bis`, `freigegeben`, `freigegeben_kwh` |
 | `button.ems_akku_freigeben`, `button.ems_akku_ablehnen` | approve / reject the next 24 h | services `ems.freigeben`, `ems.ablehnen`, `ems.freigabe_zuruecknehmen` |
+| `binary_sensor.ems_entladestopp` | discharging stopped by hand (see [Stop discharging](#stop-discharging)) | `seit`, `bis`, `dauer_min` |
 | `sensor.ems_ersparnis` | savings measured against the same battery without control, EUR (`total`, can fall) | `kasse` (money saved so far), `im_akku` (value of the `akku_mehr_kwh` the battery holds more than without control), `tage` (finished days), `aktionen` (blocks that ran), `seit` |
 | `sensor.ems_prognose_ersparnis` | what the plan expected to save per calendar day, noted the afternoon before | `tage` (per day), `letzter_tag` |
 | `sensor.ems_protokoll` | last decision | `eintraege` (newest first) |
@@ -175,10 +177,35 @@ in the store are written once.
 **How it switches** (Sungrow Modbus entities): hold = self-consumption with the discharge limit at 10 W (PV
 keeps charging), or forced mode + stop while there is no PV surplus (about 40 W less from the grid on the
 author's SH15T; PV minus consumption below 50 W, back from 150 W, at least 15 min each, needs `pv_leistung`
-and `last_leistung`); grid charge = forced mode, forced charge at the grid charge power; normal = self-consumption
+and `last_leistung`; decided on the median of the last 5 minutes, so a single reading does not switch it); grid charge = forced mode, forced charge at the grid charge power; normal = self-consumption
 with the discharge limit back at its maximum. Every command is checked after 120 s. Blocks are run from 30 min
 (hold) / 15 min (grid charge) and 5 ct savings, grid charging stops at 98 %, a plan older than 30 min means
 normal operation.
+
+### Stop discharging
+
+`ems.entladung_stoppen` with `dauer` (1 min to 24 h, e.g. `{hours: 1}` or `"00:30"`) holds the battery for that
+long, e.g. while the washing machine runs, so its energy is kept for later; `ems.entladestopp_beenden` ends it
+early. In the app: Plan → *Entladung stoppen* (30 min, 1 h, 2 h, 3 h or any duration, remaining time, end
+now). It works in every mode, also *Nur planen*, and needs no approval; it runs as a hold (with or without PV,
+as above). A grid charge of the plan still runs (it does not use the stored energy); settings that did not come
+from the EMS are not overridden. A new stop replaces a running one; afterwards the plan applies again. The stop
+is stored and survives a restart, is logged (kind `Stopp`) and booked as "von Hand". The plan knows it: it is
+recomputed at once without normal operation in the stop's quarter hours (`stop_slots` in the optimizer), so the
+chart and the state of charge show the hold; that part is its own block with `von_hand: true` and what the stop
+costs or saves against normal operation, never offered for approval or run as a plan block. A push notification can
+carry the actions `EMS_ENTLADUNG_STOPPEN_<minutes>` (e.g. `EMS_ENTLADUNG_STOPPEN_60`) and
+`EMS_ENTLADESTOPP_BEENDEN`; the EMS handles them without an automation:
+
+```yaml
+action: notify.my_phone
+data:
+  message: Waschmaschine läuft. Akku für später aufheben?
+  data:
+    actions:
+      - action: EMS_ENTLADUNG_STOPPEN_120
+        title: 2 h stoppen
+```
 
 **How savings are measured** (`shadow.py`). Next to the real battery the integration keeps a shadow battery:
 the same battery without control. Every quarter hour it compares what the energy cost with either one, from
@@ -196,7 +223,7 @@ install or configure; it updates with the integration.
 
 | Tab | Shows |
 |---|---|
-| Plan | what the battery does now and why, how long it lasts, approvals, mode; one chart with price (colored by level), the planned actions of battery and heat pump as strips, SoC with and without plan, PV and load; planned actions with savings and reasons |
+| Plan | what the battery does now and why, how long it lasts, approvals, stop discharging, mode; one chart with price (colored by level), the planned actions of battery and heat pump as strips, SoC with and without plan, PV and load; planned actions with savings and reasons |
 | Ersparnis | measured savings today / week / month, per day against the plan's promise, the blocks that ran |
 | Verlauf | plan against reality per day: planned and executed action, measured SoC, grid import and its cost |
 | Protokoll | decisions with who acted; logbook of mode, target, inverter and approvals (inverter changes without an EMS action shortly before are marked as external, e.g. VPP); state of every entity |

@@ -120,6 +120,29 @@ def test_young_hold_must_continue(battery, tariff):
     assert plan[1] is Action.NORMAL
 
 
+def test_manual_stop_forbids_normal_operation_but_allows_a_grid_charge(battery, tariff):
+    """Discharging stopped by hand for the first 4 quarter hours: no normal operation there, even though
+    using the battery now pays (66 ct); a cheap grid charge in it still runs."""
+    expensive = scenario((8, 66, 0.0, 1.0))
+    actions = plan_actions(expensive, 5.0, battery, tariff, stop_slots=4)
+    assert actions[:4] == [Action.HOLD] * 4
+    assert actions[4] is Action.NORMAL
+    cheap_then_dear = scenario((4, 10, 0.0, 1.0), (8, 66, 0.0, 1.0))
+    actions = plan_actions(cheap_then_dear, 1.0, battery, tariff, stop_slots=4)
+    assert Action.NORMAL not in actions[:4] and Action.GRID_CHARGE in actions[:4]
+
+
+@settings(deadline=None)
+@given(raw=st.lists(st.tuples(st.floats(0, 80), st.floats(0, 5), st.floats(0, 3)), min_size=1, max_size=8),
+       soc=st.floats(0, 1), stop=st.integers(0, 8))  # fmt: skip
+def test_manual_stop_never_runs_normally_in_its_quarter_hours(raw, soc, stop):
+    battery, tariff = Battery(), Tariff()
+    slots = scenario(*[(1, p, pv, load) for p, pv, load in raw])
+    actions = plan_actions(slots, battery.e_min + soc * (battery.e_max - battery.e_min), battery, tariff,
+                           stop_slots=stop)  # fmt: skip
+    assert Action.NORMAL not in actions[:stop]
+
+
 # --- properties for arbitrary inputs ----------------------------------------------------------
 
 slot_st = st.tuples(

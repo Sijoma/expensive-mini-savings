@@ -278,6 +278,15 @@ rounded: buttons, pills, stepper buttons, the tab badge. Icon badges are rounded
   "Gilt bis …", and a secondary "Freigabe zurücknehmen" button. The answer to Freigeben / Ablehnen appears
   directly above it, never in another card.
 
+### Stop card
+- "Entladung stoppen", next to the control card (above it, so it comes first on phones). Idle: one sentence and
+  fully rounded 44px duration chips (30 min, 1 h, 2 h, 3 h, "Andere …" opening a stepper and a primary
+  "Bis … stoppen" button). One tap starts the stop. Running: the card is tinted 9 % with Hold Blue like the
+  approval card, the remaining time as a Metric number, a Hold Blue bar of the time left, the end time, a
+  secondary "Jetzt beenden" and the chips again as "Neue Dauer ab jetzt". The "Jetzt" card then shows the hold
+  with "von Hand"; the plan chart tints the stop's time with Hold Blue at 10 % and names it "von Hand gestoppt",
+  and the stop is listed under "Geplante Aktionen" with a bold "von Hand" and what it costs.
+
 ### Progress bar
 - 12px high, 6px radius, track at 10 % of the text colour, fill in SoC Teal (battery) or Earned Green
   (promise kept). A 3px marker in the text colour shows a reference point.

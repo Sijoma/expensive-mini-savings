@@ -11,7 +11,7 @@ YAML is imported into the config entry on every start and takes precedence over 
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import voluptuous as vol
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
@@ -22,6 +22,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.typing import ConfigType
 
+from . import control as c
 from .config_flow import merged_config
 from .const import (
     CONF_FEED_IN_CT,
@@ -145,7 +146,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     def shadow_diff() -> float:
         return float(executor.state["ledger"]["diff_kwh"])
 
-    coordinator = EmsCoordinator(hass, conf, entry, inputs, settings, prices, running, shadow_diff)
+    def stop_until() -> datetime | None:
+        return executor.stop_until()
+
+    coordinator = EmsCoordinator(
+        hass, conf, entry, inputs, settings, prices, running, shadow_diff, stop_until
+    )
     executor = Executor(hass, conf, coordinator, inputs, settings, prices.now_ct)
     await executor.async_load()  # binds the stored settings before the first plan
     entry.runtime_data = EmsRuntime(conf, coordinator, executor, settings)
@@ -210,7 +216,10 @@ async def _reload_on_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-SERVICES = ("freigeben", "ablehnen", "freigabe_zuruecknehmen", "prognose_zuruecksetzen")
+SERVICES = (
+    "freigeben", "ablehnen", "freigabe_zuruecknehmen", "prognose_zuruecksetzen", "entladung_stoppen",
+    "entladestopp_beenden",
+)  # fmt: skip
 
 
 @callback
@@ -244,3 +253,25 @@ def _register_services(hass: HomeAssistant) -> None:
             await ex.reset_forecast()
 
     hass.services.async_register(DOMAIN, "prognose_zuruecksetzen", reset_forecast)
+
+    async def stop_discharge(call: ServiceCall) -> None:
+        if ex := executor():
+            await ex.stop_discharge(call.data["dauer"].total_seconds())
+
+    async def end_stop(_call: ServiceCall) -> None:
+        if ex := executor():
+            await ex.end_stop()
+
+    hass.services.async_register(DOMAIN, "entladung_stoppen", stop_discharge, schema=STOP_SCHEMA)
+    hass.services.async_register(DOMAIN, "entladestopp_beenden", end_stop)
+
+
+STOP_SCHEMA = vol.Schema(
+    {
+        vol.Required("dauer"): vol.All(
+            cv.time_period,
+            vol.Range(min=timedelta(seconds=c.STOP_MIN_S), max=timedelta(seconds=c.STOP_MAX_S)),
+        )
+    }
+)
+"""ems.entladung_stoppen: dauer as {hours, minutes}, "01:30" or seconds; one minute to one day."""

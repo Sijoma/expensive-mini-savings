@@ -117,6 +117,48 @@ def _approved(result: str, blocks: Sequence[PlanBlock], now_ms: int, approval: A
     return not (result == CHARGE and _over_approved_kwh(blocks, now_ms, approval))
 
 
+# ---- manual stop ------------------------------------------------------------------------------
+
+STOP_MIN_S = 60
+STOP_MAX_S = 24 * 3600
+"""A manual stop lasts from one minute to one day."""
+
+
+@dataclass(frozen=True)
+class ManualStop:
+    """Discharging stopped by hand for a set time ("Entladung stoppen"), e.g. while the washing machine
+    runs: the battery keeps its charge for later. Works in every mode, needs no approval; a grid charge of
+    the plan still runs (it does not use the stored energy). Afterwards the plan runs again."""
+
+    since_ms: int
+    until_ms: int
+
+    def active(self, now_ms: int) -> bool:
+        return self.since_ms <= now_ms < self.until_ms
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"since_ms": self.since_ms, "until_ms": self.until_ms}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> ManualStop | None:
+        try:
+            stop = cls(int(d["since_ms"]), int(d["until_ms"])) if d else None
+        except (KeyError, TypeError, ValueError):
+            return None
+        return stop if stop and stop.until_ms > stop.since_ms else None
+
+
+def manual_stop(now: datetime, seconds: float) -> ManualStop:
+    """A stop from now for `seconds` (clamped to STOP_MIN_S … STOP_MAX_S); a new one replaces the old."""
+    now_ms = int(now.timestamp() * 1000)
+    seconds = min(max(seconds, STOP_MIN_S), STOP_MAX_S)
+    return ManualStop(now_ms, now_ms + int(seconds * 1000))
+
+
+def stop_active(stop: ManualStop | None, now_ms: int) -> bool:
+    return stop is not None and stop.active(now_ms)
+
+
 def target(
     mode: str,
     blocks: Sequence[PlanBlock],
@@ -125,16 +167,37 @@ def target(
     approval: Approval,
     active: str,
     soc: float | None,
+    stop: ManualStop | None = None,
 ) -> str:
     """What should run at the battery now. `active` is the current target (a running block is
-    finished even when it became too short or too small)."""
+    finished even when it became too short or too small). A manual stop turns normal operation into a
+    hold, in every mode and also without a fresh plan; a grid charge of the plan runs on."""
+    result = _planned(mode, blocks, now_ms, plan_fresh, approval, active, soc)
+    if result == NORMAL and stop_active(stop, now_ms):
+        return HOLD
+    return result
+
+
+def _planned(
+    mode: str,
+    blocks: Sequence[PlanBlock],
+    now_ms: int,
+    plan_fresh: bool,
+    approval: Approval,
+    active: str,
+    soc: float | None,
+) -> str:
     result = NORMAL
     if mode not in (WITH_APPROVAL, AUTOMATIC) or not plan_fresh:
         return result
+    full = soc is not None and soc >= CHARGE_STOP_SOC
     for b in blocks:
-        if b.code not in NAME or not b.start_ms <= now_ms < b.end_ms:
+        # a hold because of a manual stop is not the plan's: the stop itself (target) runs it
+        if b.code not in NAME or b.manual or not b.start_ms <= now_ms < b.end_ms:
             continue
-        running = NAME[b.code] == active
+        # a grid charge stopped at CHARGE_STOP_SOC runs on as a hold: its block is still the running one,
+        # even when the replanned rest of it is too short or too small to start
+        running = NAME[b.code] == active or (b.code == "l" and active == HOLD and full)
         if (_long_enough(b) or running) and (_worth_it(b) or running):
             result = NAME[b.code]
     if mode == WITH_APPROVAL and result != NORMAL and not _approved(result, blocks, now_ms, approval):
@@ -154,6 +217,7 @@ def offered(blocks: Sequence[PlanBlock], now_ms: int) -> list[PlanBlock]:
         b
         for b in blocks
         if b.code in NAME
+        and not b.manual
         and b.end_ms > now_ms
         and b.start_ms < now_ms + DAY_MS
         and _long_enough(b)

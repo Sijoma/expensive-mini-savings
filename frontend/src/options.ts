@@ -87,8 +87,11 @@ export function planOption(
   accent = "#03a9f4",
   ink = "#212121",
   compact = false,
+  manual: [number, number][] = [],
 ): ChartOption {
   if (!slots.length) return {};
+  /** Quarter hours held because discharging is stopped by hand (blocks with von_hand). */
+  const byHand = (t: number) => manual.some(([from, to]) => from <= t && t < to);
   const first = slots[0][0];
   const last = slots[slots.length - 1][0] + QUARTER_MS;
   const starts = slots.map((s) => s[0]);
@@ -174,7 +177,7 @@ export function planOption(
         return (
           `<b>${when(s[0])}–${time(s[0] + QUARTER_MS)}</b><br>` +
           `${dot(priceColor(s[1], min, max))}Strom ${ct(s[1])} (${priceLevel(s[1], min, max)})<br>` +
-          `${dot(a.color)}${a.name}${charge}<br>` +
+          `${dot(a.color)}${a.name}${s[5] === "h" && byHand(s[0]) ? " (von Hand)" : ""}${charge}<br>` +
           `${dot(COLORS.soc)}Akku ${s[4]} % (ohne Plan ${s[9]} %) · 1 kWh darin ist ${ct(s[8])} wert<br>` +
           `${dot(COLORS.pv)}PV ${num(s[2], 2)} kW · Verbrauch ${num(s[3], 2)} kW${wp}`
         );
@@ -192,6 +195,13 @@ export function planOption(
           itemStyle: { color: priceColor(s[1], min, max), borderRadius: [2, 2, 0, 0] },
         })),
         markLine: nowLine,
+        // the time discharging is stopped by hand, named at the top of the chart
+        markArea: {
+          silent: true,
+          itemStyle: { color: ACTIONS.h.color, opacity: 0.1 },
+          label: { show: true, position: "insideTopLeft", color: ink, fontSize: 12, formatter: "von Hand gestoppt" },
+          data: manual.map(([from, to]) => [{ xAxis: from }, { xAxis: to }]),
+        },
       },
       stripSeries(
         1,

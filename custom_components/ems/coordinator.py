@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from . import shadow
 from .adapter import (
+    LOAD_FACTOR,
     PlanBlock,
     build_slots,
     plan_attributes,
@@ -31,6 +32,7 @@ from .const import (
 )
 from .control import PLAN_MAX_AGE_S
 from .core.explanation import Plan, create_plan
+from .core.forecast import PV_EFFICIENCY
 from .core.model import Tariff
 from .inputs import Inputs
 from .prices import PriceSource
@@ -45,6 +47,9 @@ RunningSource = Callable[[], tuple[str | None, datetime | None]]
 """What is applied at the battery right now and since when (the executor's target, or an external
 `soll` entity): a running hold is not toggled by the plan."""
 
+
+StopSource = Callable[[], datetime | None]
+"""Until when discharging is stopped by hand (the executor's manual stop), or None."""
 
 ShadowSource = Callable[[], float]
 """How many kWh the real battery holds more than the shadow battery (the executor's ledger)."""
@@ -62,6 +67,11 @@ class Result:
     """Expected savings of tomorrow, {"tag": YYYY-MM-DD, "eur": …}; None while the plan does not cover it."""
 
 
+def manual_stop_slots(slots: list, until: datetime | None) -> int:
+    """How many quarter hours from the first one are (partly) within a manual stop."""
+    return 0 if until is None else sum(1 for s in slots if s.start < until)
+
+
 class EmsCoordinator(DataUpdateCoordinator[Result]):
     def __init__(
         self,
@@ -73,6 +83,7 @@ class EmsCoordinator(DataUpdateCoordinator[Result]):
         prices: PriceSource,
         running: RunningSource,
         shadow_diff: ShadowSource,
+        stop_until: StopSource | None = None,
     ) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name="EMS", update_interval=None)
         self.conf = conf
@@ -81,6 +92,7 @@ class EmsCoordinator(DataUpdateCoordinator[Result]):
         self.price_source = prices
         self._running = running
         self._shadow_diff = shadow_diff
+        self._stop_until = stop_until or (lambda: None)
         self._last_recording: str | None = None
 
     async def _async_update_data(self) -> Result:
@@ -98,13 +110,16 @@ class EmsCoordinator(DataUpdateCoordinator[Result]):
         e0 = soc / 100 * battery.capacity_kwh
         running, since = running_action(*self._running(), now)
         tariff = Tariff(feed_in_ct=float(self.conf.get(CONF_FEED_IN_CT, 7.0)))
+        stop_slots = manual_stop_slots(slots, self._stop_until())
 
         diff = self._shadow_diff()
         tomorrow = (now + timedelta(days=1)).date()
 
         def compute() -> tuple[Plan, float, float, float | None]:
             t0 = time.perf_counter()
-            plan = create_plan(slots, e0, battery, tariff, running=running, since=since)
+            plan = create_plan(
+                slots, e0, battery, tariff, running=running, since=since, stop_slots=stop_slots
+            )
             runtime = (time.perf_counter() - t0) * 1000
             position = shadow.position_ct(slots, e0, diff, plan, battery, tariff)
             e_shadow = shadow.shadow_content(e0, diff, battery)
@@ -162,6 +177,9 @@ class EmsCoordinator(DataUpdateCoordinator[Result]):
                 for r, s in zip(attribute["slots"], plan.slots, strict=True)
             ],
             "aktionen": "".join(a.value for a in plan.actions),
+            # how PV and consumption in "slots" were derived, so backtests can undo it
+            "pv_wirkungsgrad": PV_EFFICIENCY,
+            "last_faktor": LOAD_FACTOR,
             "ersparnis_eur": attribute["ersparnis_eur"],
             "rechenzeit_ms": attribute["rechenzeit_ms"],
         }

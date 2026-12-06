@@ -16,6 +16,10 @@ _Avoid_: mode, command
 The action that blocks discharging so the stored energy is kept for a more expensive time; PV surplus still charges.
 _Avoid_: discharge lock, pause
 
+**Manual stop**:
+A hold the user starts by hand for a set time ("Entladung stoppen"), in any mode and without approval; a planned grid charge still runs, afterwards the plan applies again.
+_Avoid_: pause, override, Entladestopp (in code)
+
 **Grid charge**:
 The action that charges the battery from the grid at a cheap price.
 _Avoid_: force charge, Netzladen (in code)

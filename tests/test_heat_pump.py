@@ -44,3 +44,17 @@ def test_plan_boost_per_phase():
     steps = [S(0.25), S(0.25), S(0.0), S(0.1), S(0.1)]
     # phase 1: 0.5 kWh × 0.8 / 0.25 = 1 quarter hour; phase 2: 0.2 × 0.8 / 0.25 = 0
     assert plan_boost(slots, steps) == [True, False, False, False, False]
+
+
+def test_pv_just_above_consumption_is_no_surplus():
+    """PV only slightly above consumption is eaten by the inverter's own draw (simulation.day_draw), so it
+    does not join two surplus phases into one."""
+    slots = scenario((2, 40, 2.0, 1.0), (1, 40, 1.05, 1.0), (2, 40, 2.0, 1.0))
+
+    class S:
+        def __init__(self, e):
+            self.feed_in_kwh = e
+
+    steps = [S(0.25), S(0.25), S(0.0), S(0.1), S(0.1)]
+    # without the draw the middle quarter hour would bridge one phase of 0.7 kWh → 2 boost quarter hours
+    assert plan_boost(slots, steps) == [True, False, False, False, False]

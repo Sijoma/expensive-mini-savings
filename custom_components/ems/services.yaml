@@ -2,3 +2,17 @@ freigeben:
 ablehnen:
 freigabe_zuruecknehmen:
 prognose_zuruecksetzen:
+entladung_stoppen:
+  fields:
+    dauer:
+      required: true
+      example:
+        hours: 1
+        minutes: 0
+      default:
+        hours: 1
+        minutes: 0
+        seconds: 0
+      selector:
+        duration:
+entladestopp_beenden:

@@ -201,8 +201,8 @@ export class EmsSettingsView extends LitElement {
             ? html`<ul class="facts small">
                 <li>
                   Verluste: PV → Akku ${pct(1 - p.pv_akku)}, Netz → Akku ${pct(1 - p.netz_akku)}, Akku → Haus
-                  ${pct(1 - p.akku_haus)}, dazu ${p.standby_w} W Eigenverbrauch des Wechselrichters beim Entladen ohne
-                  PV.
+                  ${pct(1 - p.akku_haus)}, dazu ${p.standby_w} W Eigenverbrauch des Wechselrichters: nachts aus dem Akku,
+                  tagsüber zuerst aus der PV.
                 </li>
                 <li>Aus dem Netz laden nur, wenn es nach Verlusten und Verschleiß günstiger ist als später.</li>
                 <li>

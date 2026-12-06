@@ -16,7 +16,7 @@ DATA = Path(__file__).parent / "data"
 @dataclass(frozen=True)
 class Measurement:
     start: datetime
-    price_ct: float
+    price_ct: float | None
     pv_dc_kw: float
     load_kw: float
     import_gross_kwh: float
@@ -103,5 +103,6 @@ def all_days() -> list[str]:
 
 
 def has_gaps(day: str) -> bool:
-    """The day contains quarter hours without data (HA offline)."""
-    return any(m.no_data for m in load_day(day))
+    """The day contains quarter hours without data (HA offline) or without a price (price sensor missing,
+    e.g. 2026-11-23 11:00-17:00): the backtest cannot value those."""
+    return any(m.no_data or m.price_ct is None for m in load_day(day))

@@ -21,6 +21,11 @@ OURS = str(Path(__file__).resolve().parents[2] / "custom_components")
 if OURS not in custom_components.__path__:
     custom_components.__path__.append(OURS)
 
+from homeassistant.core import ServiceCall  # noqa: E402
+from homeassistant.setup import async_setup_component  # noqa: E402
+
+from custom_components.ems import control as c  # noqa: E402
+
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
@@ -47,3 +52,72 @@ def set_states(hass, ha_states):
 @pytest.fixture
 def now() -> datetime:
     return datetime.fromisoformat("2026-11-08T22:31:07+01:00")
+
+
+# ---- the executor with a simulated inverter (test_executor.py, test_manual_stop.py) ----
+
+MODE = "select.ems_mode"
+FORCED = "select.battery_forced_charge_discharge"
+DISCHARGE = "number.battery_max_discharge_power"
+POWER = "number.battery_forced_charge_discharge_power"
+
+
+@pytest.fixture
+def inverter(hass):
+    """A simulated Sungrow: records commands, reports new values back (unless `stuck`)."""
+    calls: list[tuple[str, object]] = []
+    sim = {"stuck": False}
+
+    def init(mode=c.SELF_CONSUMPTION, forced=c.FORCED_STOP, discharge=5900):
+        hass.states.async_set(MODE, mode)
+        hass.states.async_set(FORCED, forced)
+        hass.states.async_set(DISCHARGE, str(discharge), {"max": 5900})
+        hass.states.async_set(POWER, "5000")
+
+    async def select(call: ServiceCall) -> None:
+        calls.append((call.data["entity_id"], call.data["option"]))
+        if not sim["stuck"]:
+            hass.states.async_set(call.data["entity_id"], call.data["option"])
+
+    async def number(call: ServiceCall) -> None:
+        calls.append((call.data["entity_id"], call.data["value"]))
+        if not sim["stuck"]:
+            hass.states.async_set(call.data["entity_id"], str(call.data["value"]), {"max": 5900})
+
+    def install() -> None:
+        """Register the simulated services. Must run after the integration is set up: loading the
+        select and number components would otherwise replace them with the real ones."""
+        hass.services.async_register("select", "select_option", select)
+        hass.services.async_register("number", "set_value", number)
+
+    init()
+    return {"calls": calls, "init": init, "sim": sim, "install": install}
+
+
+@pytest.fixture
+async def ems(hass, set_states, tmp_path, inverter):
+    """The executor of a set-up integration (example inputs, Sungrow defaults)."""
+    from test_integration import ENTITIES
+
+    hass.config.config_dir = str(tmp_path)
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    set_states(**{"sensor.battery_level": "45.0"})
+    for eid, value in [
+        ("sensor.total_battery_charge", "100.0"),
+        ("sensor.total_battery_charge_from_pv", "60.0"),
+        ("sensor.total_imported_energy", "500.0"),
+        ("sensor.total_consumed_energy", "2000.0"),
+    ]:
+        hass.states.async_set(eid, value)
+    conf = {
+        k: v
+        for k, v in ENTITIES.items()
+        if k not in ("verschleiss", "netzladeleistung", "soll", "lastprofil")
+    }
+    assert await async_setup_component(
+        hass, "ems", {"ems": {**conf, "aufzeichnung": False, "messung": False}}
+    )
+    await hass.async_block_till_done()
+    (entry,) = hass.config_entries.async_entries("ems")
+    inverter["install"]()
+    return entry.runtime_data.executor

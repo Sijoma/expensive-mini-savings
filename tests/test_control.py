@@ -35,8 +35,10 @@ def block(
 APPROVED = c.Approval(until_ms=ms(NOW) + 24 * 60 * MIN, codes=frozenset({"h", "l"}), kwh=10.0)
 
 
-def tgt(blocks, *, mode=c.AUTOMATIC, fresh=True, approval=APPROVED, active=c.NORMAL, soc=50.0, at=0):
-    return c.target(mode, blocks, ms(NOW) + at * MIN, fresh, approval, active, soc)
+def tgt(
+    blocks, *, mode=c.AUTOMATIC, fresh=True, approval=APPROVED, active=c.NORMAL, soc=50.0, at=0, stop=None
+):
+    return c.target(mode, blocks, ms(NOW) + at * MIN, fresh, approval, active, soc, stop)
 
 
 LEARN_AT = datetime(2026, 11, 10, 19, 0, 10, tzinfo=TZ)
@@ -81,6 +83,17 @@ def test_charging_holds_at_98_percent_and_stops_without_soc():
     assert tgt(charge, soc=98, mode=c.WITH_APPROVAL, approval=c.Approval(until_ms=APPROVED.until_ms,
                codes=frozenset({"l"}), kwh=10)) == c.HOLD  # fmt: skip
     assert tgt(charge, soc=None) == c.NORMAL
+
+
+def test_a_grid_charge_stopped_at_98_percent_keeps_holding_until_its_block_ends():
+    # seen 18.11.–06.12.2026: the charge stopped at 98 %, the replanned rest of the grid charge block was
+    # too small to start, and the battery discharged for the minutes until the planned hold began
+    rest = [block("l", -5, 15, kwh=0.2, spart=0.01), block("h", 10, 120)]
+    assert tgt(rest, active=c.HOLD, soc=98) == c.HOLD
+    assert tgt(rest, active=c.HOLD, soc=98, mode=c.WITH_APPROVAL) == c.HOLD
+    # a planned hold before a grid charge block that is not worth running stays an ordinary hold rule
+    assert tgt(rest, active=c.HOLD, soc=60) == c.NORMAL
+    assert tgt(rest, active=c.NORMAL, soc=98) == c.NORMAL
 
 
 def test_with_approval_needs_the_code_and_time():
@@ -375,3 +388,42 @@ def test_a_grid_charge_without_quantity_approves_no_kwh():
 def test_the_offer_window_ends_24_hours_from_now():
     assert c.offered([block("h", 24 * 60 - 1, 60)], ms(NOW))
     assert not c.offered([block("h", 24 * 60, 60)], ms(NOW))
+
+
+# ---- manual stop ----
+
+STOP = c.ManualStop(ms(NOW) - 10 * MIN, ms(NOW) + 50 * MIN)
+
+
+def test_manual_stop_holds_in_every_mode_without_approval_and_without_plan():
+    for mode in c.MODES:
+        assert tgt([], mode=mode, stop=STOP) == c.HOLD
+    assert tgt([], fresh=False, stop=STOP) == c.HOLD
+    assert tgt([], mode=c.WITH_APPROVAL, approval=c.Approval(), stop=STOP) == c.HOLD
+    assert tgt([], soc=None, stop=STOP) == c.HOLD
+
+
+def test_manual_stop_lets_a_planned_grid_charge_run():
+    charge = [block("l", -10, 60, kwh=3)]
+    assert tgt(charge, stop=STOP) == c.CHARGE
+    assert tgt(charge, soc=98, stop=STOP) == c.HOLD
+    assert tgt([block("h", -10, 60)], stop=STOP) == c.HOLD
+
+
+def test_manual_stop_runs_from_its_first_to_its_last_millisecond():
+    assert tgt([], stop=STOP, at=-10) == c.HOLD
+    assert tgt([], stop=STOP, at=-11) == c.NORMAL
+    assert c.target(c.AUTOMATIC, [], STOP.until_ms - 1, True, APPROVED, c.NORMAL, 50.0, STOP) == c.HOLD
+    assert c.target(c.AUTOMATIC, [], STOP.until_ms, True, APPROVED, c.HOLD, 50.0, STOP) == c.NORMAL
+
+
+def test_manual_stop_duration_is_clamped_and_replaces():
+    assert c.manual_stop(NOW, 3600) == c.ManualStop(ms(NOW), ms(NOW) + 3600_000)
+    assert c.manual_stop(NOW, 1).until_ms == ms(NOW) + c.STOP_MIN_S * 1000
+    assert c.manual_stop(NOW, 10 * 86400).until_ms == ms(NOW) + c.STOP_MAX_S * 1000
+
+
+def test_manual_stop_record_round_trip_and_bad_input():
+    assert c.ManualStop.from_dict(STOP.as_dict()) == STOP
+    for bad in (None, {}, {"since_ms": "x", "until_ms": 1}, {"since_ms": 5, "until_ms": 5}):
+        assert c.ManualStop.from_dict(bad) is None

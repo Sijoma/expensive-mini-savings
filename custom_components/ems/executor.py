@@ -12,6 +12,7 @@ takeover script) is imported once: mode, approval, running block, log, savings, 
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import re
@@ -25,6 +26,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_change,
 )
@@ -67,6 +69,9 @@ SAVINGS_MAX = 100
 NOTIFY_TAG = "ems-akku-freigabe"
 ACTION_YES = "EMS_AKKU_JA"
 ACTION_NO = "EMS_AKKU_NEIN"
+ACTION_STOP = re.compile(r"^EMS_ENTLADUNG_STOPPEN_(\d+)$")
+"""Push action that stops discharging for this many minutes (any notification can carry it)."""
+ACTION_STOP_END = "EMS_ENTLADESTOPP_BEENDEN"
 APP_URL = "/ems"
 LEGACY_AUTOMATION = "automation.ems_akku_steuern"
 """The former YAML executor (up to 0.5)."""
@@ -78,6 +83,17 @@ def _ms(t: datetime) -> int:
 
 def _eur(v: float) -> str:
     return f"{v:.2f}".replace(".", ",") + " €"
+
+
+def _duration(seconds: float) -> str:
+    """30 min, 1 h, 1 h 30 min."""
+    minutes = round(seconds / 60)
+    h, m = divmod(minutes, 60)
+    return " ".join(p for p in (f"{h} h" if h else "", f"{m} min" if m or not h else "") if p)
+
+
+def _local(ms: int) -> datetime:
+    return dt_util.as_local(dt_util.utc_from_timestamp(ms / 1000))
 
 
 def empty_state() -> dict[str, Any]:
@@ -97,6 +113,7 @@ def empty_state() -> dict[str, Any]:
         "requested_at": None,
         "switch_failed": False,
         "foreign_reported": None,
+        "manual_stop": None,
         "heat_pump": hpx.empty_state(),
     }
 
@@ -153,6 +170,11 @@ class Executor:
         self.target_since = dt_util.now()
         self.hold = sw.HoldVariant()
         """Which hold runs while the target is HOLD (with or without PV); not stored, decided anew."""
+        self._surplus: collections.deque[float | None] = collections.deque(maxlen=sw.SURPLUS_SAMPLES)
+        """PV surplus at the last minutes (sw.typical_surplus)."""
+        self.by_hand = False
+        """The target is a hold only because of the manual stop (the plan wants normal operation)."""
+        self._stop_timer: Callable[[], None] | None = None
         self.is_pending = False
         self.pending_since: datetime | None = None
         self._lock = asyncio.Lock()
@@ -188,6 +210,10 @@ class Executor:
         if self.state["archive"].get("since") == self._backfilled_at:
             await self.store.async_save(self.state)  # right away: a reload must not backfill twice
         self.target = c.as_target(self.state.get("set_by_ems") or c.NORMAL)
+        # the hold variant is not stored: it starts as what the EMS set, so a restart during a hold
+        # without PV does not switch to the hold with PV before the first decision (no time yet: the
+        # first one applies at once)
+        self.hold = sw.HoldVariant(no_pv=self.state.get("set_by_ems") == c.HOLD_NO_PV)
         self.settings.bind(self.state)
 
     def _start_ledger(self) -> None:
@@ -265,6 +291,7 @@ class Executor:
                 async_track_state_change_event(h, self.inputs.power_entities(), hp_.power_changed),
                 async_track_state_change_event(h, self.inputs.heat_pump_entities(), self._inverter_changed),
             ]
+        self._schedule_stop_end()
         self.evaluate()
         self._remember_meter()
         async_dispatcher_send(h, SIGNAL_EXECUTOR)
@@ -275,24 +302,29 @@ class Executor:
         for unsub in self._unsub:
             unsub()
         self._unsub = []
+        self._cancel_stop_timer()
 
     # ---- target and approvals ----
 
     @callback
-    def evaluate(self) -> None:
-        """Recompute target and pending approvals; switch if the target changed."""
-        if self.coordinator.data is None:
+    def evaluate(self, trigger: str = "soll") -> None:
+        """Recompute target and pending approvals; switch if the target changed. `trigger` "stopp": a manual
+        stop began or ended (then it is decided even before the first plan)."""
+        now = dt_util.now()
+        if self._expire_stop(now):
+            trigger = "stopp"
+        if self.coordinator.data is None and trigger != "stopp":
             # no plan yet since start: keep what runs (no switching back and forth during a restart)
             return
-        now = dt_util.now()
-        hold, self.hold = self.hold, sw.hold_variant(self.inputs.surplus_w(), self.hold, now)
+        surplus = sw.typical_surplus(self._surplus, self.inputs.surplus_w())
+        hold, self.hold = self.hold, sw.hold_variant(surplus, self.hold, now)
         if hold.no_pv != self.hold.no_pv and self.target == c.HOLD:
             self.hass.async_create_task(self.apply("pv"))
         blocks = self.coordinator.latest_blocks()
-        new = c.target(
-            self.mode, blocks, _ms(now), self.coordinator.plan_fresh(now), self.approval, self.target,
-            self.inputs.soc(),
-        )  # fmt: skip
+        args = (self.mode, blocks, _ms(now), self.coordinator.plan_fresh(now), self.approval, self.target,
+                self.inputs.soc())  # fmt: skip
+        new = c.target(*args, self.manual_stop)
+        self.by_hand = new != c.target(*args)
         pending = c.pending(self.mode, blocks, _ms(now), self.approval)
         if pending and not self.is_pending:
             self.pending_since = now
@@ -303,7 +335,7 @@ class Executor:
         if new != self.target:
             self.target = new
             self.target_since = now
-            self.hass.async_create_task(self.apply("soll"))
+            self.hass.async_create_task(self.apply(trigger))
         if changed:
             async_dispatcher_send(self.hass, SIGNAL_EXECUTOR)
 
@@ -341,6 +373,7 @@ class Executor:
         if self.heat_pump:
             self.heat_pump.every_minute(now)
         self.evaluate()
+        self._surplus.append(self.inputs.surplus_w())
         async_dispatcher_send(self.hass, SIGNAL_EXECUTOR)
         self.hass.async_create_task(self._maybe_request(now))
 
@@ -392,6 +425,88 @@ class Executor:
         self._changed()
         self.evaluate()
 
+    # ---- manual stop ----
+
+    @property
+    def manual_stop(self) -> c.ManualStop | None:
+        return c.ManualStop.from_dict(self.state.get("manual_stop"))
+
+    def stop_active(self) -> bool:
+        return c.stop_active(self.manual_stop, _ms(dt_util.now()))
+
+    def stop_until(self) -> datetime | None:
+        """End of the running manual stop (the plan holds until then), or None."""
+        stop = self.manual_stop
+        if not c.stop_active(stop, _ms(dt_util.now())):
+            return None
+        return dt_util.as_local(dt_util.utc_from_timestamp(stop.until_ms / 1000))
+
+    def _replan(self) -> None:
+        """A stop began or ended: the plan holds in its quarter hours (or no longer)."""
+        self.hass.async_create_task(self.coordinator.async_request_refresh())
+
+    async def stop_discharge(self, seconds: float) -> None:
+        """Stop discharging from now for `seconds` (ems.entladung_stoppen); a new stop replaces the old."""
+        now = dt_util.now()
+        running = self.stop_active()
+        stop = c.manual_stop(now, seconds)
+        self.state["manual_stop"] = stop.as_dict()
+        until = _local(stop.until_ms)
+        what = "Entladestopp geändert" if running else "Entladung von Hand gestoppt"
+        self.log("Stopp", f"{what}: bis {until:%H:%M} ({_duration((stop.until_ms - stop.since_ms) / 1000)})")
+        self._schedule_stop_end()
+        self._changed()
+        self.evaluate("stopp")
+        self._replan()
+
+    async def end_stop(self) -> bool:
+        """End a manual stop now (ems.entladestopp_beenden); then the plan runs again."""
+        if not self.stop_active():
+            return False
+        self.state["manual_stop"] = None
+        self.log("Stopp", "Entladestopp vorzeitig beendet, der Plan läuft weiter")
+        self._cancel_stop_timer()
+        self._changed()
+        self.evaluate("stopp")
+        self._replan()
+        return True
+
+    def _expire_stop(self, now: datetime) -> bool:
+        """A stop whose time is over: forget it and note it. True if one ended now."""
+        stop = self.manual_stop
+        if stop is None or _ms(now) < stop.until_ms:
+            if stop is None and self.state.get("manual_stop"):
+                self.state["manual_stop"] = None  # unreadable record
+            return False
+        self.state["manual_stop"] = None
+        self.log("Stopp", "Entladestopp abgelaufen, der Plan läuft weiter")
+        self._cancel_stop_timer()
+        self._changed()
+        self._replan()
+        return True
+
+    def _schedule_stop_end(self) -> None:
+        """End the stop on time, not only at the next minute check."""
+        self._cancel_stop_timer()
+        stop = self.manual_stop
+        if stop is None:
+            return
+
+        @callback
+        def ended(_now: datetime) -> None:
+            self._stop_timer = None
+            self.evaluate()
+            async_dispatcher_send(self.hass, SIGNAL_EXECUTOR)
+
+        self._stop_timer = async_track_point_in_utc_time(
+            self.hass, ended, dt_util.utc_from_timestamp(stop.until_ms / 1000)
+        )
+
+    def _cancel_stop_timer(self) -> None:
+        if self._stop_timer:
+            self._stop_timer()
+            self._stop_timer = None
+
     async def set_number(self, key: str, value: float) -> None:
         """key: wear_ct or grid_charge_kw (settings.WEAR / settings.GRID_CHARGE)."""
         setting = self.settings.get(key)
@@ -442,6 +557,7 @@ class Executor:
             foreign_reported=sw.ForeignReport.from_dict(self.state.get("foreign_reported")),
             inverter_changed_at=reading.changed_at,
             hold_no_pv=self.hold.no_pv,
+            manual_stop=self.stop_active(),
         )
         decision = sw.decide(situation)
         if decision.kind is sw.Kind.NOTHING:
@@ -551,19 +667,19 @@ class Executor:
             self._book(record, kwh, eur, now)
             self.state["running_block"] = None
         block = None
+        by_hand = self.by_hand and goal in c.HOLDS
         if goal in c.CODE:
             code = c.CODE[goal]
-            block = next(
+            block = None if by_hand else next(
                 (
                     b
                     for b in self.coordinator.latest_blocks()
                     if b.code == code and b.start_ms <= _ms(now) < b.end_ms
                 ),
                 None,
-            )
-            self.state["running_block"] = c.start_record(
-                code, now.isoformat(timespec="minutes"), counters, block
-            )
+            )  # fmt: skip
+            record = c.start_record(code, now.isoformat(timespec="minutes"), counters, block)
+            self.state["running_block"] = {**record, "von_hand": True} if by_hand else record
         section = ""
         if block and goal != c.NORMAL:
             von = dt_util.as_local(dt_util.utc_from_timestamp(block.start_ms / 1000))
@@ -572,6 +688,9 @@ class Executor:
         text = f"{current} → {goal}"
         if section:
             text += f" (Plan {section})"
+        stop = self.manual_stop
+        if by_hand and stop:
+            text += f" (von Hand bis {_local(stop.until_ms):%H:%M})"
         if not active:
             text += ", Modus „Nur planen“"
         self.log("Geschaltet", text)
@@ -581,7 +700,7 @@ class Executor:
             if self.target_entity_id:
                 data["entity_id"] = self.target_entity_id
             await self.hass.services.async_call("logbook", "log", data, blocking=False)
-        if self.mode == c.AUTOMATIC and goal != c.NORMAL:
+        if self.mode == c.AUTOMATIC and goal != c.NORMAL and not by_hand:
             await self.notify("🔋 EMS", f"{c.as_target(goal)} {section}".strip(), tag="ems-akku-info")
 
     def _book(self, record: dict[str, Any], kwh: float, eur: float, now: datetime) -> None:
@@ -592,9 +711,13 @@ class Executor:
             "start": record.get("start"), "ende": now.isoformat(timespec="minutes"), "was": record["action"],
             "kwh": round(kwh, 2), "betrag": round(eur, 3),
         }  # fmt: skip
+        if record.get("von_hand"):
+            entry["von_hand"] = True
         savings["items"] = [entry, *savings["items"]][:SAVINGS_MAX]
         self._archive(archive.SAVINGS, entry)
         what = "Laden aus dem Netz" if record["action"] == "l" else "Entladung gesperrt"
+        if record.get("von_hand"):
+            what += " (von Hand)"
         start = dt_util.parse_datetime(record.get("start") or "")
         since = f" seit {dt_util.as_local(start):%H:%M}" if start else ""
         amount = f"{kwh:.2f}".replace(".", ",")
@@ -651,6 +774,10 @@ class Executor:
             self.hass.async_create_task(self.approve())
         elif action == ACTION_NO:
             self.hass.async_create_task(self.reject())
+        elif action == ACTION_STOP_END:
+            self.hass.async_create_task(self.end_stop())
+        elif isinstance(action, str) and (match := ACTION_STOP.match(action)):
+            self.hass.async_create_task(self.stop_discharge(int(match[1]) * 60))
 
     async def notify(self, title: str | None, message: str, *, tag: str, actions: list | None = None) -> None:
         target = self.conf.get(CONF_NOTIFY)

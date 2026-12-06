@@ -16,72 +16,10 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from test_integration import ENTITIES
 
+from conftest import DISCHARGE, FORCED, MODE, POWER
 from custom_components.ems import archive
 from custom_components.ems import control as c
 from custom_components.ems.adapter import PlanBlock
-
-MODE = "select.ems_mode"
-FORCED = "select.battery_forced_charge_discharge"
-DISCHARGE = "number.battery_max_discharge_power"
-POWER = "number.battery_forced_charge_discharge_power"
-
-
-@pytest.fixture
-def inverter(hass):
-    """A simulated Sungrow: records commands, reports new values back (unless `stuck`)."""
-    calls: list[tuple[str, object]] = []
-    sim = {"stuck": False}
-
-    def init(mode=c.SELF_CONSUMPTION, forced=c.FORCED_STOP, discharge=5900):
-        hass.states.async_set(MODE, mode)
-        hass.states.async_set(FORCED, forced)
-        hass.states.async_set(DISCHARGE, str(discharge), {"max": 5900})
-        hass.states.async_set(POWER, "5000")
-
-    async def select(call: ServiceCall) -> None:
-        calls.append((call.data["entity_id"], call.data["option"]))
-        if not sim["stuck"]:
-            hass.states.async_set(call.data["entity_id"], call.data["option"])
-
-    async def number(call: ServiceCall) -> None:
-        calls.append((call.data["entity_id"], call.data["value"]))
-        if not sim["stuck"]:
-            hass.states.async_set(call.data["entity_id"], str(call.data["value"]), {"max": 5900})
-
-    def install() -> None:
-        """Register the simulated services. Must run after the integration is set up: loading the
-        select and number components would otherwise replace them with the real ones."""
-        hass.services.async_register("select", "select_option", select)
-        hass.services.async_register("number", "set_value", number)
-
-    init()
-    return {"calls": calls, "init": init, "sim": sim, "install": install}
-
-
-@pytest.fixture
-async def ems(hass, set_states, tmp_path, inverter):
-    hass.config.config_dir = str(tmp_path)
-    await hass.config.async_set_time_zone("Europe/Berlin")
-    set_states(**{"sensor.battery_level": "45.0"})
-    for eid, value in [
-        ("sensor.total_battery_charge", "100.0"),
-        ("sensor.total_battery_charge_from_pv", "60.0"),
-        ("sensor.total_imported_energy", "500.0"),
-        ("sensor.total_consumed_energy", "2000.0"),
-    ]:
-        hass.states.async_set(eid, value)
-    conf = {
-        k: v
-        for k, v in ENTITIES.items()
-        if k not in ("verschleiss", "netzladeleistung", "soll", "lastprofil")
-    }
-    assert await async_setup_component(
-        hass, "ems", {"ems": {**conf, "aufzeichnung": False, "messung": False}}
-    )
-    await hass.async_block_till_done()
-    (entry,) = hass.config_entries.async_entries("ems")
-    inverter["install"]()
-    return entry.runtime_data.executor
 
 
 def block_now(was: str, *, minutes_ago=5, length=60, kwh=0.0, spart=0.5, netz=1.0) -> PlanBlock:
@@ -442,6 +380,34 @@ async def test_no_switching_before_the_first_plan(hass, ems, inverter, monkeypat
     await ems.apply("start")
     await hass.async_block_till_done()
     assert ems.target == c.HOLD and inverter["calls"] == []
+
+
+async def test_restart_during_a_hold_without_pv_does_not_switch_back_and_forth(
+    hass, ems, inverter, monkeypatch
+):
+    """Seen 25.11. and 30.11.2026: after a restart at night the hold without PV was switched to the hold
+    with PV and two seconds later back. The hold variant is not stored; it starts from what the EMS set."""
+    from custom_components.ems import switching as sw
+
+    hass.states.async_set("sensor.total_dc_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.load_power", "300", {"unit_of_measurement": "W"})
+    inverter["init"](mode=c.FORCED_MODE, forced=c.FORCED_STOP)
+    ems.state.update(mode=c.AUTOMATIC, set_by_ems=c.HOLD_NO_PV)
+    await ems.store.async_save(ems.state)
+    ems.hold = sw.HoldVariant()  # as after a restart
+    monkeypatch.setattr(ems.coordinator, "data", None)
+    await ems.async_load()
+    ems.evaluate()
+    await ems.apply("start")
+    await hass.async_block_till_done()
+    assert inverter["calls"] == []
+
+    with_plan(ems, monkeypatch, [block_now("h", length=120)])  # the first plan arrives
+    ems.evaluate()
+    await ems.apply("pruefen")
+    await hass.async_block_till_done()
+    assert inverter["calls"] == []
+    assert ems.state["set_by_ems"] == c.HOLD_NO_PV
 
 
 async def test_forecast_is_noted_once_per_day_and_can_be_reset(hass, ems, monkeypatch):

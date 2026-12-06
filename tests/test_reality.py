@@ -39,16 +39,21 @@ def replay(day: str, battery: Battery) -> tuple[list[float], list[float]]:
         a = battery
         if m.ems_action is Action.GRID_CHARGE:  # measured charge power instead of the configured one
             a = replace(battery, grid_charge_kw=m.battery_charged_kwh / battery.efficiency_grid_charge / DT_H)
-        e = step(e, m.as_slot(), m.ems_action, a, Tariff()).e_after
+        slot = m.as_slot(price_ct=0.0 if m.price_ct is None else None)  # the price does not matter here
+        e = step(e, slot, m.ems_action, a, Tariff()).e_after
         sim.append(e / battery.capacity_kwh * 100)
         real.append(following.soc_percent)
     return sim, real
 
 
 KNOWN_DEVIATIONS = {
-    "2026-11-16": "first full grid charge to 98 %; the SoC then drifts ~6 points from the model in normal "
-    "operation during the day, cause unknown (#57)",
+    "2026-11-02": "grid charge to 100 % at night (03:15-06:00): near full the SoC rises faster than "
+    "modelled, mean deviation -2.8 points",
+    "2026-11-08": "holds via the discharge limit (before 0.11) with PV about equal to consumption charge "
+    "more than modelled, mean deviation -2.2 points",
 }
+"""2026-11-16 (#57) and the December days drifted because the inverter's ~100 W own draw during the day was
+not modelled (simulation.day_draw); fixed."""
 
 
 @pytest.mark.skipif(not DAYS, reason="keine Messdaten")

@@ -46,6 +46,11 @@ def _next_state(state: int, action: Action) -> tuple[int, float] | None:
     return (NORMAL, 0.0)
 
 
+def _allowed(t: int, stop_slots: int) -> tuple[Action, ...]:
+    """The actions possible in quarter hour t: no normal operation while discharging is stopped by hand."""
+    return tuple(a for a in Action if not (t < stop_slots and a is Action.NORMAL))
+
+
 def plan_actions(
     slots: Sequence[Slot], e0: float, battery: Battery, tariff: Tariff, **kwargs
 ) -> list[Action]:
@@ -62,6 +67,7 @@ def plan_with_value(
     running: Action | None = None,
     since: int = 2,
     hold_running: bool = False,
+    stop_slots: int = 0,
 ) -> tuple[list[Action], list[float]]:
     """Returns per quarter hour the action and the value of one kWh of battery content after it (ct).
 
@@ -70,7 +76,9 @@ def plan_with_value(
 
     running/since: what currently runs at the inverter and for how many quarter hours. Continuing
     costs no switch fee. A hold running for only 1 quarter hour must continue (minimum duration).
-    hold_running=True is the same as running=HOLD."""
+    hold_running=True is the same as running=HOLD.
+    stop_slots: discharging is stopped by hand for the first this many quarter hours: normal operation is
+    not allowed there (hold, or a grid charge if it pays)."""
     if hold_running:
         running = Action.HOLD
     if MIN_HOLD_SLOTS != 2:
@@ -90,7 +98,9 @@ def plan_with_value(
         dict.fromkeys(STATES, end)
     ]  # a short block is fine at the end
     for t in range(n - 1, -1, -1):
-        transition = {a: step_vector(grid_points, slots[t], a, battery, tariff) for a in Action}
+        transition = {
+            a: step_vector(grid_points, slots[t], a, battery, tariff) for a in _allowed(t, stop_slots)
+        }
         stage = {}
         for z in STATES:
             best = np.full_like(grid_points, np.inf)
@@ -114,7 +124,7 @@ def plan_with_value(
     }.get(running, NORMAL)
     for t in range(n):
         choice = None
-        for a in Action:  # NORMAL first: wins on a tie
+        for a in _allowed(t, stop_slots):  # NORMAL first: wins on a tie
             f = _next_state(z, a)
             if f is None:
                 continue

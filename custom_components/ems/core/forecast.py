@@ -13,8 +13,11 @@ within the quarter hour (or the forecast is off by that much). Measured spikes w
 covers forecast errors. Results are not very sensitive to this value (see backtest)."""
 
 
-PV_EFFICIENCY = 0.964
-"""PV power DC (Helios, sensor.total_dc_power) → AC. Measured 0.964 with the battery idle."""
+PV_EFFICIENCY = 0.995
+"""PV power DC (Helios, sensor.total_dc_power) → AC, without the inverter's own draw: that is subtracted
+separately in the simulation (simulation.day_draw, 98 W). Fitted on 655 quarter hours with PV
+(2026-11-02 to 2026-12-05) against the measured battery flows. The old flat 0.964 (measured with the battery
+idle at good PV) contained the draw and overrated weak winter PV by 70–90 W."""
 
 
 def pv_to_ac(slots: Sequence[Slot], efficiency: float = PV_EFFICIENCY) -> list[Slot]:

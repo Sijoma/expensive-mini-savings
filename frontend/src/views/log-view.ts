@@ -15,6 +15,7 @@ const ICONS: Record<string, string> = {
   Anfrage: "mdi:email-outline",
   Modus: "mdi:tune-variant",
   Manuell: "mdi:hand-back-right-outline",
+  Stopp: "mdi:battery-lock",
   Fehler: "mdi:alert-outline",
   Hinweis: "mdi:information-outline",
   Abgerechnet: "mdi:cash",
@@ -29,6 +30,7 @@ const ACTOR: Record<string, string> = {
   Freigabe: "Du",
   Abgelehnt: "Du",
   Modus: "Du",
+  Stopp: "Du",
   Manuell: "von außen",
   Hinweis: "EMS",
 };

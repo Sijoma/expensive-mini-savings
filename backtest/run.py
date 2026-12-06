@@ -4,10 +4,14 @@
     uv run python -m backtest.run --share 0.1 --wear 5
 
 Forecast modes (what the optimizer knows):
-- perfect: real consumption, real PV, real spikes. Upper bound, not achievable.
-- profile: consumption = hourly profile of the other days × factor (like the live EMS), PV real
-           (historical PV forecasts are not available yet), spikes = share × min(PV, consumption).
-- none:    never control (baseline).
+- perfect:  real consumption, real PV, real spikes. Upper bound, not achievable.
+- profile:  consumption = hourly profile of the other days × factor, PV real (perfect PV forecast),
+            spikes = share × min(PV, consumption).
+- recorded: the forecast the live EMS really had: per quarter hour the latest hourly recording
+            (/config/ems/aufzeichnung, mirrored by backtest.fetch), consumption rescaled to × factor,
+            PV × pv_factor; spikes as in profile. Falls back to profile where no recording covers the
+            quarter hour. The realistic mode: it includes the PV forecast's errors.
+- none:     never control (baseline).
 
 Execution is always against reality: real consumption, real PV, real spikes.
 Prices are known as with Tibber: before 13:00 until midnight, afterwards until the end of tomorrow.
@@ -16,18 +20,27 @@ Prices are known as with Tibber: before 13:00 until midnight, afterwards until t
 from __future__ import annotations
 
 import argparse
+import json
+import os
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from backtest.measurement import Measurement, all_days, has_gaps, load_day
-from ems.core.forecast import SPIKE_SHARE
+from ems.adapter import LOAD_FACTOR
+from ems.core.forecast import PV_EFFICIENCY, SPIKE_SHARE, with_spikes
 from ems.core.model import Action, Battery, Slot, Step, Tariff
 from ems.core.optimizer import plan_actions
 from ems.core.simulation import residual_per_kwh, step
 
 NEW_PRICES_AT = 13
-LOAD_FACTOR = 1.1
+RECORDINGS = Path(os.environ.get("EMS_MIRROR", Path(__file__).parent / "ha")) / "aufzeichnung"
+OLD_PV_EFFICIENCY = 0.964
+"""PV DC → AC in recordings that do not say (before the recordings carried pv_wirkungsgrad)."""
+OLD_LOAD_FACTOR = 1.1
+"""Factor on the load profile in recordings that do not say."""
 
 
 @dataclass(frozen=True)
@@ -85,6 +98,56 @@ def forecast(
     return slots
 
 
+@dataclass(frozen=True)
+class Recording:
+    """One hourly recording: the forecast per quarter-hour start (UTC), as DC PV and unscaled consumption."""
+
+    at: datetime
+    pv_dc_kw: dict[datetime, float]
+    load_kw: dict[datetime, float]
+
+
+def load_recordings(folder: Path = RECORDINGS) -> list[Recording]:
+    out = []
+    for f in sorted(folder.glob("*.jsonl")):
+        for line in f.read_text().splitlines():
+            r = json.loads(line)
+            eta = r.get("pv_wirkungsgrad", OLD_PV_EFFICIENCY)
+            factor = r.get("last_faktor", OLD_LOAD_FACTOR)
+            pv, load = {}, {}
+            for s in r["slots"]:
+                t = datetime.fromtimestamp(s[0] / 1000, UTC)
+                pv[t] = s[2] / eta
+                load[t] = s[3] / factor
+            out.append(Recording(datetime.fromisoformat(r["zeit"]).astimezone(UTC), pv, load))
+    return sorted(out, key=lambda r: r.at)
+
+
+def latest_recording(recordings: list[Recording], t: datetime) -> Recording | None:
+    """The forecast the EMS had when it decided quarter hour t (recorded within the quarter hour at the
+    latest, at most 2 h old)."""
+    i = bisect_right([r.at for r in recordings], t + timedelta(minutes=15))
+    if i == 0 or recordings[i - 1].at < t - timedelta(hours=2):
+        return None
+    return recordings[i - 1]
+
+
+def recorded_forecast(
+    horizon: list[Measurement], rec: Recording, share: float, factor: float, pv_factor: float
+) -> list[Slot]:
+    """The recorded forecast for the horizon, cut where the recording ends."""
+    slots = []
+    for m in horizon:
+        t = m.start.astimezone(UTC)
+        if t not in rec.load_kw:
+            break
+        real = m.as_slot()
+        slots.append(
+            replace(real, pv_kw=rec.pv_dc_kw[t] * PV_EFFICIENCY * pv_factor, load_kw=rec.load_kw[t] * factor)
+        )
+    return with_spikes(slots, share)
+
+
 def backtest(
     measurements: list[Measurement],
     mode: str,
@@ -92,8 +155,10 @@ def backtest(
     tariff: Tariff,
     share: float = SPIKE_SHARE,
     factor: float = LOAD_FACTOR,
+    pv_factor: float = 1.0,
+    recordings: list[Recording] | None = None,
 ) -> Run:
-    """mode: 'none' (never control), 'perfect' or 'profile'."""
+    """mode: 'none' (never control), 'perfect', 'profile' or 'recorded'."""
     e = measurements[0].soc_percent / 100 * battery.capacity_kwh
     profiles: dict[str, list[float]] = {}
     steps, times = [], []
@@ -107,7 +172,13 @@ def backtest(
             day = m.start.date().isoformat()
             if day not in profiles:
                 profiles[day] = load_profile(measurements, exclude_day=day)
-            slots = forecast(horizon, mode, profiles[day], share, factor)
+            rec = latest_recording(recordings or [], m.start) if mode == "recorded" else None
+            if rec is not None:
+                slots = recorded_forecast(horizon, rec, share, factor, pv_factor)
+            else:
+                slots = forecast(
+                    horizon, "perfect" if mode == "perfect" else "profile", profiles[day], share, factor
+                )
             action = plan_actions(slots, e, battery, tariff, running=running, since=since)[0]
         s = step(e, m.as_slot(), action, battery, tariff)
         steps.append(s)
@@ -168,20 +239,28 @@ def main() -> None:
     ap.add_argument("--share", type=float, default=SPIKE_SHARE, help="spike share in the forecast")
     ap.add_argument("--factor", type=float, default=LOAD_FACTOR, help="factor on the load profile")
     ap.add_argument("--wear", type=float, default=None, help="wear in ct per kWh taken from the battery")
-    ap.add_argument("--modes", nargs="*", default=["profile", "perfect"])
+    ap.add_argument("--pv-factor", type=float, default=1.0, help="factor on the recorded PV forecast")
+    ap.add_argument("--modes", nargs="*", default=["recorded", "profile", "perfect"])
     args = ap.parse_args()
+    recordings = load_recordings() if "recorded" in args.modes else []
     battery = Battery() if args.wear is None else Battery(wear_ct=args.wear)
     tariff = Tariff()
-    days = args.days
-    if not days:
-        # days with HA-offline gaps would replay made-up consumption: leave them out
-        gaps = [d for d in all_days() if has_gaps(d)]
-        if gaps:
-            print("skipped (HA offline, no data):", ", ".join(gaps))
-        days = [d for d in all_days() if d not in gaps]
+    # days with HA-offline gaps would replay made-up consumption, days without a price cannot be valued
+    days = args.days or all_days()
+    gaps = [d for d in days if has_gaps(d)]
+    if gaps:
+        print("skipped (HA offline or price missing):", ", ".join(gaps))
+    days = [d for d in days if d not in gaps]
+    if recordings and not args.days:
+        # the recorded forecast exists from the first recording on
+        days = [d for d in days if d >= recordings[0].at.date().isoformat()]
     measurements = load(days)
+    if recordings:
+        covered = sum(latest_recording(recordings, m.start) is not None for m in measurements)
+        print(f"recorded forecast for {covered / len(measurements):.0%} of the quarter hours")
     runs = [
-        backtest(measurements, m, battery, tariff, args.share, args.factor) for m in ["none", *args.modes]
+        backtest(measurements, m, battery, tariff, args.share, args.factor, args.pv_factor, recordings)
+        for m in ["none", *args.modes]
     ]
     print(report(runs, battery))
 

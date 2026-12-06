@@ -68,6 +68,8 @@ export interface PlanBlock {
   netz_kwh?: number;
   grund?: string;
   rechnung?: string;
+  /** A hold because discharging is stopped by hand, not a decision of the plan. */
+  von_hand?: boolean;
 }
 
 export interface HistoryRow {

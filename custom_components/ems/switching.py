@@ -8,6 +8,8 @@ No HA import, so every case is a table test. The executor gathers the Situation,
 from __future__ import annotations
 
 import math
+import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -30,6 +32,19 @@ SURPLUS_FROM_W = 150
 changes, so a cloud or the heat pump starting does not toggle the inverter."""
 HOLD_VARIANT_MIN_S = 900
 """A hold variant runs at least this long before the other one is chosen."""
+
+
+SURPLUS_SAMPLES = 4
+"""The hold variant decides on the median of the surplus now and at the last this many minutes, so a single
+reading (a cloud gap, the heat pump stopping for a moment) does not switch it."""
+
+
+def typical_surplus(samples: Iterable[float | None], now_w: float | None) -> float | None:
+    """Median of the surplus now and the recent minute samples; None while the reading now is unknown."""
+    if now_w is None or not math.isfinite(now_w):
+        return now_w
+    values = [v for v in samples if v is not None and math.isfinite(v)]
+    return float(statistics.median([*values, now_w]))
 
 
 @dataclass(frozen=True)
@@ -93,7 +108,7 @@ class Situation:
     """What the EMS set last."""
     trigger: str
     """Why the decision is made: "soll" (target changed), "modus", "pruefen" (periodic check), "pv" (hold
-    variant changed)."""
+    variant changed), "stopp" (a manual stop began or ended)."""
     now: datetime
     switch_failed: bool = False
     """The last own switch was not confirmed: the setting at the inverter may be a half-done command."""
@@ -102,6 +117,8 @@ class Situation:
     """Last change of any inverter entity."""
     hold_no_pv: bool = False
     """A hold runs as HOLD_NO_PV: no PV surplus (hold_variant)."""
+    manual_stop: bool = False
+    """Discharging is stopped by hand (control.ManualStop): the target is run in every mode."""
 
 
 class Kind(Enum):
@@ -123,14 +140,21 @@ NOTHING = Decision(Kind.NOTHING)
 def decide(s: Situation) -> Decision:
     """Switch to the goal, report a setting that did not come from the EMS (never override it), or do
     nothing. In "Nur planen" the goal is normal operation, and only the EMS's own setting is taken back,
-    and only when the mode changes. The target HOLD becomes HOLD_NO_PV while there is no PV."""
-    active = s.mode in (c.WITH_APPROVAL, c.AUTOMATIC)
+    and only when the mode changes or a manual stop ends (retried after a failed switch); a manual stop
+    itself runs in every mode. The
+    target HOLD becomes HOLD_NO_PV while there is no PV."""
+    active = s.mode in (c.WITH_APPROVAL, c.AUTOMATIC) or s.manual_stop
     goal = s.target if active else c.NORMAL
     if goal == c.HOLD and s.hold_no_pv:
         goal = c.HOLD_NO_PV
     if not s.ready or goal == s.current:
         return NOTHING
-    if not active and not (s.trigger == "modus" and s.current == s.set_by_ems and s.current != c.NORMAL):
+    # the own setting is given back on a mode change or when a stop ends; while the last own switch is not
+    # confirmed (the setting may be a half-done command, as in the active modes) it is retried at every check,
+    # otherwise "Nur planen" would leave the battery held
+    own = s.current == s.set_by_ems or s.switch_failed
+    take_back = (s.trigger in ("modus", "stopp") or s.switch_failed) and own and s.current != c.NORMAL
+    if not active and not take_back:
         return NOTHING
     if s.current in (s.set_by_ems, c.NORMAL) or s.switch_failed:
         return Decision(Kind.SWITCH, goal, s.current)

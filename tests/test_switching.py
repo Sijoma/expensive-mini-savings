@@ -270,3 +270,117 @@ def test_hold_variant_waits_before_changing_again():
     assert sw.hold_variant(2000, due, NOW) == sw.HoldVariant(False, NOW)
     # no change: the time of the last change stays (it is not a heartbeat)
     assert sw.hold_variant(0, due, NOW) == due
+
+
+@pytest.mark.parametrize(
+    ("samples", "now_w", "expected"),
+    [
+        ([], 300.0, 300.0),  # nothing sampled yet: the reading now
+        ([-929, -941, -821, -893], 331.0, -893.0),  # 02.12.2026 11:07: one reading during the heat pump
+        ([18, 117, 86, 139], 178.0, 117.0),
+        ([400, 420, None, 410], -1200.0, 405.0),  # unknown samples are left out
+        ([400, 420, 410, 430], None, None),  # unknown now: unknown (hold with PV, as before)
+    ],
+)
+def test_surplus_is_the_median_of_the_last_minutes(samples, now_w, expected):
+    assert sw.typical_surplus(samples, now_w) == expected
+
+
+# ---- manual stop ----
+
+
+@pytest.mark.parametrize(
+    ("changes", "kind", "goal"),
+    [
+        # a manual stop runs in every mode, also in "Nur planen"
+        ({"mode": c.PLAN_ONLY, "manual_stop": True, "trigger": "stopp"}, sw.Kind.SWITCH, c.HOLD),
+        (
+            {"mode": c.PLAN_ONLY, "manual_stop": True, "hold_no_pv": True, "trigger": "stopp"},
+            sw.Kind.SWITCH,
+            c.HOLD_NO_PV,
+        ),
+        # ... follows the PV like a planned hold, also in "Nur planen"
+        (
+            {
+                "mode": c.PLAN_ONLY,
+                "manual_stop": True,
+                "hold_no_pv": True,
+                "trigger": "pv",
+                "current": c.HOLD,
+                "set_by_ems": c.HOLD,
+            },
+            sw.Kind.SWITCH,
+            c.HOLD_NO_PV,
+        ),
+        # ... and never overrides a foreign setting
+        (
+            {"mode": c.PLAN_ONLY, "manual_stop": True, "current": OTHER, "inverter_changed_at": LONG_AGO},
+            sw.Kind.REPORT_FOREIGN,
+            c.HOLD,
+        ),
+        # when it ends in "Nur planen", the own hold is taken back ...
+        (
+            {
+                "mode": c.PLAN_ONLY,
+                "target": c.NORMAL,
+                "current": c.HOLD_NO_PV,
+                "set_by_ems": c.HOLD_NO_PV,
+                "trigger": "stopp",
+            },
+            sw.Kind.SWITCH,
+            c.NORMAL,
+        ),
+        # ... and retried by the periodic check if giving it back was not confirmed
+        (
+            {
+                "mode": c.PLAN_ONLY,
+                "target": c.NORMAL,
+                "current": c.HOLD_NO_PV,
+                "set_by_ems": c.HOLD_NO_PV,
+                "trigger": "pruefen",
+                "switch_failed": True,
+            },
+            sw.Kind.SWITCH,
+            c.NORMAL,
+        ),
+        (
+            {
+                "mode": c.PLAN_ONLY,
+                "target": c.NORMAL,
+                "current": c.HOLD_NO_PV,
+                "set_by_ems": c.HOLD_NO_PV,
+                "trigger": "pruefen",
+            },
+            sw.Kind.NOTHING,
+            c.NORMAL,
+        ),
+        # ... but not a hold someone else set at the inverter
+        (
+            {
+                "mode": c.PLAN_ONLY,
+                "target": c.NORMAL,
+                "current": c.HOLD,
+                "set_by_ems": c.NORMAL,
+                "trigger": "stopp",
+            },
+            sw.Kind.NOTHING,
+            c.NORMAL,
+        ),
+    ],
+)
+def test_decide_manual_stop(changes, kind, goal):
+    d = sw.decide(situation(**changes))
+    assert d.kind is kind
+    if kind is not sw.Kind.NOTHING:
+        assert d.goal == goal
+
+
+def test_plan_only_retries_giving_back_a_half_done_own_setting():
+    """The hand-back at the end of a stop was not confirmed and the inverter reports a mix: in "Nur planen"
+    the periodic check tries again (it may be the EMS's own half-done command)."""
+    half = situation(
+        mode=c.PLAN_ONLY, target=c.NORMAL, current=OTHER, set_by_ems=c.HOLD_NO_PV, trigger="pruefen",
+        switch_failed=True,
+    )  # fmt: skip
+    assert sw.decide(half) == sw.Decision(sw.Kind.SWITCH, c.NORMAL, OTHER)
+    assert sw.decide(replace(half, switch_failed=False)).kind is sw.Kind.NOTHING

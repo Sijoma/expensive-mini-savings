@@ -5,6 +5,7 @@ import { define, type ChartOption } from "../chart";
 import { ct, eur, num, time, toMs, when } from "../format";
 import { available, configured, sensor } from "../ha";
 import { QUARTER_MS, planOption, priceLevel } from "../options";
+import { CUSTOM_START, PRESETS, durationLabel, endLabel, remainingMinutes, runningStop, stepDuration, stopData } from "../stop";
 import { plainState, plainText } from "../texts";
 import { ACTIONS, COLORS, NAME_TO_CODE, cardStyles, cssVar, pillColor } from "../theme";
 import type { AppConfig, HassEntity, HomeAssistant, PlanBlock, SlotRow } from "../types";
@@ -21,8 +22,8 @@ interface Feedback {
   kind: "ok" | "error";
   text: string;
   at: number;
-  /** Where the answer appears: next to the approval card or in the control card. */
-  place: "approval" | "control";
+  /** Where the answer appears: next to the approval card, in the control card or in the stop card. */
+  place: "approval" | "control" | "stop";
 }
 
 /** What the plan does in a block, as a sentence for people who do not know the terms. */
@@ -77,6 +78,9 @@ export class EmsPlanView extends LitElement {
   @state() private busy = false;
   @state() private confirmMode?: string;
   @state() private feedback?: Feedback;
+  /** Minutes chosen for a custom stop; undefined while the choice is closed. */
+  @state() private customMinutes?: number;
+  private ticker?: number;
 
   private chartFor?: unknown;
   private chartCompact?: boolean;
@@ -84,10 +88,25 @@ export class EmsPlanView extends LitElement {
 
   static styles = [cardStyles];
 
-  private option(slots: SlotRow[]): ChartOption {
+  connectedCallback() {
+    super.connectedCallback();
+    // the remaining time of a stop counts down even when no entity changes
+    this.ticker = window.setInterval(() => {
+      if (this.customMinutes != null || runningStop(configured(this.hass, this.config, "entladestopp")))
+        this.requestUpdate();
+    }, 20_000);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.clearInterval(this.ticker);
+  }
+
+  private option(slots: SlotRow[], blocks: PlanBlock[]): ChartOption {
     // recompute only when the plan changed (hass changes on every state change in the house)
     const compact = this.narrow || this.offsetWidth < 600;
     if (this.chartFor !== slots || this.chartCompact !== compact) {
+      const manual = blocks.filter((b) => b.von_hand).map((b): [number, number] => [b.von, b.bis]);
       this.chartFor = slots;
       this.chartCompact = compact;
       this.chartOption = planOption(
@@ -96,6 +115,7 @@ export class EmsPlanView extends LitElement {
         cssVar(this, "--primary-color", "#03a9f4"),
         cssVar(this, "--primary-text-color", "#212121"),
         compact,
+        manual,
       );
     }
     return this.chartOption!;
@@ -159,6 +179,8 @@ export class EmsPlanView extends LitElement {
     const until = this.approvedUntil();
     const approved = !pending.length && until ? this.approvedBlocks(until) : [];
     const control = this.renderControl();
+    const stop = this.renderStop();
+    const side = control === nothing && stop === nothing ? nothing : html`<div class="side">${stop} ${control}</div>`;
     const topFeedback = this.visibleFeedback("approval");
     return html`<style>
         .stack {
@@ -173,6 +195,11 @@ export class EmsPlanView extends LitElement {
         }
         .row.single {
           grid-template-columns: minmax(0, 1fr);
+        }
+        .side {
+          display: grid;
+          gap: 16px;
+          min-width: 0;
         }
         .top-status:not(:has(.warn)) {
           display: none;
@@ -194,7 +221,7 @@ export class EmsPlanView extends LitElement {
             : nothing}
         </div>
         ${pending.length ? this.renderApproval(pending) : approved.length ? this.renderApproved(approved, until!) : nothing}
-        <div class="row ${control === nothing ? "single" : ""}">${this.renderNow()} ${control}</div>
+        <div class="row ${side === nothing ? "single" : ""}">${this.renderNow()} ${side}</div>
         <div class="card">${this.renderChart(plan?.attributes.slots ?? [])}</div>
         <div class="row">${this.renderBlocks()}</div>
       </div>`;
@@ -428,7 +455,11 @@ export class EmsPlanView extends LitElement {
     }
     const a = plan.attributes;
     const slots: SlotRow[] = a.slots ?? [];
-    const code = NAME_TO_CODE[plan.state] ?? "n";
+    const target = configured(this.hass, this.config, "soll");
+    const stop = runningStop(configured(this.hass, this.config, "entladestopp"));
+    // a stop by hand turns the plan's normal operation into a hold: show what the battery really does
+    const byHand = !!stop && target?.attributes.von_hand === true;
+    const code = byHand ? "h" : (NAME_TO_CODE[plan.state] ?? "n");
     const action = ACTIONS[code];
     const computed = toMs(a.berechnet);
     const blocks: PlanBlock[] = a.aktionen ?? [];
@@ -584,10 +615,16 @@ export class EmsPlanView extends LitElement {
         </div>
         <div>
           <h2 id="now-title">${action.sentence}</h2>
-          <div class="muted">${action.name} · berechnet ${computed ? time(computed) : "–"}</div>
+          <div class="muted">
+            ${action.name}${byHand ? " · von Hand" : ""} · berechnet ${computed ? time(computed) : "–"}
+          </div>
         </div>
       </div>
-      ${a.grund && plainText(a.grund).replace(/^Der /, "") !== action.sentence.replace(/^Der /, "")
+      ${byHand
+        ? html`<p class="reason">
+            Du hast die Entladung bis <b>${endLabel(stop!.until)}</b> gestoppt. Danach gilt wieder der Plan.
+          </p>`
+        : a.grund && plainText(a.grund).replace(/^Der /, "") !== action.sentence.replace(/^Der /, "")
         ? html`<p class="reason">${plainText(a.grund)}</p>`
         : html`<p class="reason muted">
             Im Moment lohnt sich kein Eingriff. Der Akku deckt den Verbrauch, solange er Ladung hat.
@@ -646,7 +683,250 @@ export class EmsPlanView extends LitElement {
     </section>`;
   }
 
-  // ---- 3. Control ----
+  // ---- 3. Stop discharging by hand ----
+
+  private startStop(minutes: number, running: boolean) {
+    this.customMinutes = undefined;
+    const until = endLabel(Date.now() + minutes * 60_000);
+    this.call(
+      "ems",
+      "entladung_stoppen",
+      stopData(minutes),
+      running
+        ? `Geändert: Der Akku hält seine Ladung jetzt bis ${until}.`
+        : `Der Akku hält seine Ladung bis ${until}. Danach gilt wieder der Plan.`,
+      "stop",
+    );
+  }
+
+  private openCustom() {
+    this.customMinutes = CUSTOM_START;
+    this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(".custom .action")?.focus());
+  }
+
+  private renderStop() {
+    const entity = configured(this.hass, this.config, "entladestopp");
+    if (!entity) return nothing;
+    const stop = runningStop(entity);
+    const target = configured(this.hass, this.config, "soll");
+    const ist: string | undefined = target?.attributes.ist;
+    const feedback = this.visibleFeedback("stop");
+    const custom = this.customMinutes;
+    const left = stop ? remainingMinutes(stop.until) : 0;
+    const share = stop ? Math.min(1, Math.max(0, (Date.now() - stop.since) / (stop.until - stop.since))) : 0;
+    const charging = !!stop && target?.state === ACTIONS.l.name;
+    const holding = ist === ACTIONS.h.name || ist?.startsWith(ACTIONS.h.name) || ist === ACTIONS.l.name;
+    const presets = html`<div class="presets" role="group" aria-label=${stop ? "Neue Dauer ab jetzt" : "Dauer"}>
+      ${PRESETS.map(
+        (m) =>
+          html`<button class="chip" ?disabled=${this.busy} @click=${() => this.startStop(m, !!stop)}>
+            ${durationLabel(m)}
+          </button>`,
+      )}
+      <button
+        class="chip"
+        aria-expanded=${custom != null}
+        ?disabled=${this.busy}
+        @click=${() => (custom != null ? (this.customMinutes = undefined) : this.openCustom())}
+      >
+        Andere …
+      </button>
+    </div>`;
+    return html`<section
+      class="card stop ${stop ? "on" : ""}"
+      style="--tone:${ACTIONS.h.color}"
+      aria-labelledby="stop-title"
+    >
+      <style>
+        .stop.on {
+          background: color-mix(in srgb, var(--tone) 9%, var(--ha-card-background, var(--card-background-color, #fff)));
+          border-color: color-mix(in srgb, var(--tone) 45%, transparent);
+        }
+        .stop .lead {
+          margin: 0 0 12px;
+          line-height: 1.45;
+          max-width: 60ch;
+        }
+        .stop .left {
+          font-size: 2.6rem;
+          font-weight: 600;
+          line-height: 1.1;
+          letter-spacing: -0.02em;
+          font-variant-numeric: tabular-nums;
+        }
+        .stop .left small {
+          font-size: 1.1rem;
+          font-weight: 500;
+          letter-spacing: 0;
+          margin-left: 4px;
+        }
+        .stop .bar {
+          position: relative;
+          height: 12px;
+          border-radius: 6px;
+          margin: 10px 0 6px;
+          background: color-mix(in srgb, var(--primary-text-color) 10%, transparent);
+        }
+        .stop .bar .fill {
+          position: absolute;
+          inset: 0 auto 0 0;
+          border-radius: 6px;
+          background: var(--tone);
+        }
+        .stop .label {
+          color: var(--secondary-text-color);
+          font-size: 0.9rem;
+          margin: 14px 0 6px;
+        }
+        .presets {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .chip {
+          font: inherit;
+          font-variant-numeric: tabular-nums;
+          min-height: 44px;
+          min-width: 56px;
+          padding: 0 14px;
+          border-radius: 999px;
+          border: 1px solid var(--divider-color);
+          background: transparent;
+          color: var(--primary-text-color);
+          cursor: pointer;
+        }
+        .chip:hover:not(:disabled) {
+          background: color-mix(in srgb, var(--tone) 12%, transparent);
+          border-color: color-mix(in srgb, var(--tone) 60%, transparent);
+        }
+        .chip[aria-expanded="true"] {
+          border-color: var(--tone);
+          background: color-mix(in srgb, var(--tone) 12%, transparent);
+        }
+        .chip:disabled {
+          opacity: 0.5;
+          cursor: default;
+        }
+        .custom {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px 16px;
+          margin-top: 12px;
+        }
+        .stepper {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .stepper button {
+          width: 44px;
+          height: 44px;
+          border-radius: 50%;
+          border: 1px solid var(--divider-color);
+          background: transparent;
+          color: var(--primary-text-color);
+          font: inherit;
+          font-size: 1.3rem;
+          cursor: pointer;
+        }
+        .stepper button:disabled {
+          opacity: 0.4;
+          cursor: default;
+        }
+        .stepper output {
+          min-width: 96px;
+          text-align: center;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+        }
+        .stop .end {
+          margin-top: 14px;
+        }
+        .stop .status {
+          border-radius: 10px;
+          padding: 10px 12px;
+          margin-bottom: 12px;
+          background: color-mix(in srgb, var(--success-color, #43a047) 14%, transparent);
+        }
+        .stop .status.error {
+          background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent);
+        }
+      </style>
+      <h2 id="stop-title"><ha-icon icon="mdi:battery-lock"></ha-icon>Entladung stoppen</h2>
+      <div role="status" aria-live="polite">
+        ${feedback ? html`<div class="status ${feedback.kind === "error" ? "error" : ""}">${feedback.text}</div>` : nothing}
+      </div>
+      ${stop
+        ? html`<div class="left" aria-label="Noch ${durationLabel(left)}, bis ${endLabel(stop.until)}">
+              ${durationLabel(left)
+                .split(" ")
+                .map((part, i) => (i % 2 ? html`<small>${part}</small> ` : part))}
+            </div>
+            <div class="bar" aria-hidden="true"><div class="fill" style="width:${(1 - share) * 100}%"></div></div>
+            <div class="muted">
+              Der Akku hält seine Ladung bis <b>${endLabel(stop.until)}</b>, danach gilt wieder der Plan.
+            </div>
+            ${charging
+              ? html`<div class="warn ok">
+                  Gerade lädt der Akku planmäßig aus dem Netz. Danach hält er seine Ladung bis ${endLabel(stop.until)}.
+                </div>`
+              : nothing}
+            ${ist?.startsWith("Anders")
+              ? html`<div class="warn">
+                  Am Wechselrichter ist etwas anderes eingestellt (${plainText(ist)}). Der Stopp wirkt erst, wenn das
+                  zurückgestellt ist.
+                </div>`
+              : ist === "Nicht erreichbar"
+                ? html`<div class="warn error">Der Wechselrichter ist nicht erreichbar. Der Stopp wirkt, sobald er antwortet.</div>`
+                : !holding
+                  ? html`<div class="warn">Wird am Wechselrichter eingestellt …</div>`
+                  : nothing}
+            <div class="end">
+              <button
+                class="action secondary"
+                ?disabled=${this.busy}
+                @click=${() =>
+                  this.call("ems", "entladestopp_beenden", {}, "Stopp beendet. Es gilt wieder der Plan.", "stop")}
+              >
+                <ha-icon icon="mdi:stop-circle-outline"></ha-icon>Jetzt beenden
+              </button>
+            </div>
+            <div class="label">Neue Dauer ab jetzt</div>
+            ${presets}`
+        : html`<p class="lead">
+              Der Akku hebt seine Ladung für später auf, zum Beispiel solange die Waschmaschine läuft. Danach gilt
+              wieder der Plan.
+            </p>
+            ${presets}`}
+      ${custom != null
+        ? html`<div class="custom">
+            <div class="stepper" role="group" aria-label="Eigene Dauer">
+              <button
+                aria-label="Kürzer"
+                ?disabled=${custom <= 15}
+                @click=${() => (this.customMinutes = stepDuration(custom, -1))}
+              >
+                −
+              </button>
+              <output aria-live="polite">${durationLabel(custom)}</output>
+              <button
+                aria-label="Länger"
+                ?disabled=${custom >= 24 * 60}
+                @click=${() => (this.customMinutes = stepDuration(custom, 1))}
+              >
+                +
+              </button>
+            </div>
+            <button class="action" ?disabled=${this.busy} @click=${() => this.startStop(custom, !!stop)}>
+              <ha-icon icon="mdi:battery-lock"></ha-icon>Bis ${endLabel(Date.now() + custom * 60_000)} stoppen
+            </button>
+          </div>`
+        : nothing}
+    </section>`;
+  }
+
+  // ---- 4. Control ----
 
   private selectMode(mode: HassEntity, option: string) {
     if (option === mode.state) return;
@@ -919,7 +1199,7 @@ export class EmsPlanView extends LitElement {
               Streifen darunter zeigen, was Akku und Wärmepumpe in jeder Viertelstunde tun, die Kurve darunter den
               Akkustand mit Plan (und gestrichelt ohne Plan).
             </p>
-            <ems-chart .option=${this.option(slots)} .height=${690} .label=${chartSummary(slots)}></ems-chart>
+            <ems-chart .option=${this.option(slots, sensor(this.hass, this.config, "plan")?.attributes.aktionen ?? [])} .height=${690} .label=${chartSummary(slots)}></ems-chart>
             <ul class="legend muted" aria-label="Legende">
               ${legend.map(
                 ([n, c, kind]) =>
@@ -1034,13 +1314,16 @@ export class EmsPlanView extends LitElement {
                       <div class="top">
                         <span class="num-tab">${when(b.von)}–${time(b.bis)}</span>
                         <span class="pill" style=${pillColor(b.was)}>${ACTIONS[b.was].name}</span>
+                        ${b.von_hand ? html`<span class="small"><b>von Hand</b></span>` : nothing}
                         <span class="muted small"
                           >${b.was === "l" ? `${num(b.kwh, 1)} kWh · ` : ""}Strom ${ct(b.ct)}</span
                         >
                         <span class="save">${eur(b.spart)}</span>
                       </div>
                       <div class="muted small">
-                        ${plainText(b.grund)}${b.spart < MIN_SAVING
+                        ${plainText(b.grund)}${b.von_hand
+                          ? `. ${plainText(b.rechnung)}.`
+                          : b.spart < MIN_SAVING
                           ? " · Spart weniger als 5 ct, deshalb wird nicht gefragt."
                           : ""}
                       </div>

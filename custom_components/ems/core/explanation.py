@@ -43,6 +43,8 @@ class Block:
     """Plain sentence: what the block is for."""
     calculation: str = ""
     """The arithmetic behind it (value of one kWh later against now, or savings after losses and wear)."""
+    manual: bool = False
+    """A hold because discharging is stopped by hand, not a decision of the plan."""
 
 
 @dataclass(frozen=True)
@@ -86,10 +88,13 @@ def value_now(slot: Slot, battery: Battery) -> float:
     return slot.price_ct * usable - battery.wear_ct
 
 
-def _blocks(actions: Sequence[Action]) -> list[tuple[int, int, Action]]:
+def _blocks(actions: Sequence[Action], cut: int = 0) -> list[tuple[int, int, Action]]:
+    """Runs of the same action other than normal. A hold is split at `cut` (the end of a manual stop):
+    before it the hold is the user's, after it the plan's."""
     out, start = [], 0
     for i in range(1, len(actions) + 1):
-        if i == len(actions) or actions[i] is not actions[start]:
+        split = i == cut and actions[start] is Action.HOLD
+        if i == len(actions) or actions[i] is not actions[start] or split:
             if actions[start] is not Action.NORMAL:
                 out.append((start, i, actions[start]))
             start = i
@@ -164,8 +169,9 @@ def create_plan(slots: Sequence[Slot], e0: float, battery: Battery, tariff: Tari
     actions = hold_when_full(slots, e0, actions, battery, tariff)
     with_plan = simulate(slots, e0, actions, battery, tariff)
     without = simulate(slots, e0, None, battery, tariff)
+    stop = int(kwargs.get("stop_slots") or 0)
     blocks = []
-    for first, until, action in _blocks(actions):
+    for first, until, action in _blocks(actions, stop):
         without_block = list(actions)
         without_block[first:until] = [Action.NORMAL] * (until - first)
         alternative = simulate(slots, e0, without_block, battery, tariff)
@@ -182,6 +188,17 @@ def create_plan(slots: Sequence[Slot], e0: float, battery: Battery, tariff: Tari
             then = f", dann kostet Strom Ø{nb}{used[2]:.0f} ct"
         else:
             then = f", dann ist 1 kWh ≈{nb}{worth:.0f} ct wert"
+        if action is Action.HOLD and first < stop:
+            grid = sum(s.import_kwh for s in steps)
+            end = slots[until - 1].start + timedelta(minutes=15)
+            reason = f"Von Hand gestoppt: der Akku hebt seine Ladung bis {end:%H:%M} auf{then}"
+            amount = f"{abs(saves) / 100:.2f}".replace(".", ",")
+            verb = "spart" if saves >= 0 else "kostet"
+            calculation = (
+                f"Gegenüber normalem Betrieb {verb} der Stopp {amount} € (nach Verlusten und Verschleiß)"
+            )
+            blocks.append(Block(first, until, action, price, w, now, grid, saves, reason, calculation, True))
+            continue
         if action is Action.HOLD:
             grid = sum(s.import_kwh for s in steps)
             reason = (
@@ -204,7 +221,15 @@ def create_plan(slots: Sequence[Slot], e0: float, battery: Battery, tariff: Tari
                 f"Nach Verlusten und Verschleiß spart das {eur} €"
             )
         blocks.append(Block(first, until, action, price, w, now, grid, saves, reason, calculation))
-    return Plan(slots, actions, value, with_plan, without, blocks, plan_boost(slots, with_plan.steps))
+    return Plan(
+        slots,
+        actions,
+        value,
+        with_plan,
+        without,
+        blocks,
+        plan_boost(slots, with_plan.steps, draw_kw=battery.standby_kw),
+    )
 
 
 def duration_h(block: Block) -> float:

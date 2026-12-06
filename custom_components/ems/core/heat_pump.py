@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from .model import DT_H, Slot, Step
+from .model import DT_H, Battery, Slot, Step
 
 HP_KW = 1.0
 """Extra consumption of the heat pump while boosting (conservative assumption)."""
@@ -19,13 +19,18 @@ HP_SHARE = 0.8
 
 
 def plan_boost(
-    slots: Sequence[Slot], steps: Sequence[Step], kw: float = HP_KW, share: float = HP_SHARE
+    slots: Sequence[Slot],
+    steps: Sequence[Step],
+    kw: float = HP_KW,
+    share: float = HP_SHARE,
+    draw_kw: float = Battery().standby_kw,
 ) -> list[bool]:
-    """True = PV boost in this quarter hour."""
+    """True = PV boost in this quarter hour. Surplus means PV above consumption plus the inverter's own
+    draw (simulation.day_draw), the same as in the battery simulation."""
     boost = [False] * len(slots)
     phase: list[int] = []
     for i in range(len(slots) + 1):
-        if i < len(slots) and slots[i].pv_kw > slots[i].load_kw:
+        if i < len(slots) and slots[i].pv_kw > slots[i].load_kw + draw_kw:
             phase.append(i)
             continue
         if phase:

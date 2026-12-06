@@ -132,6 +132,20 @@
     "prognose_zuruecksetzen": {
       "name": "Reset forecast",
       "description": "Sets the forecast sum to 0; the comparison with the measured savings starts anew."
+    },
+    "entladung_stoppen": {
+      "name": "Stop discharging",
+      "description": "The battery does not discharge for the given duration, keeping its energy for later (e.g. while the washing machine runs). Works in every mode without approval; a planned grid charge still runs. Afterwards the plan applies again.",
+      "fields": {
+        "dauer": {
+          "name": "Duration",
+          "description": "How long, 1 minute to 24 hours. A new stop replaces a running one."
+        }
+      }
+    },
+    "entladestopp_beenden": {
+      "name": "End discharge stop",
+      "description": "Ends a discharge stop now; the plan applies again."
     }
   }
 }

@@ -112,6 +112,18 @@ describe("planOption", () => {
     expect(stripColor("pv")).toBe(stripColor("pv"));
   });
 
+  it("marks the time discharging is stopped by hand", () => {
+    const slots = [slot(0, "h"), slot(1, "h"), slot(2, "h"), slot(3)];
+    const manual: [number, number][] = [[T0, T0 + 2 * QUARTER_MS]];
+    const o = planOption(slots, T0, "#03a9f4", "#212121", false, manual) as any;
+    const area = o.series.find((s: any) => s.name === "Preis").markArea;
+    expect(area.data).toEqual([[{ xAxis: T0 }, { xAxis: T0 + 2 * QUARTER_MS }]]);
+    const tip = (t: number) => o.tooltip.formatter([{ axisValue: t }]);
+    expect(tip(T0)).toContain("Entladung gesperrt (von Hand)");
+    expect(tip(T0 + 2 * QUARTER_MS)).not.toContain("von Hand");
+    expect((planOption(slots, T0) as any).series[0].markArea.data).toEqual([]);
+  });
+
   it("names the price level in thirds of the range", () => {
     expect(priceLevel(41, 41, 82)).toBe("günstig");
     expect(priceLevel(60, 41, 82)).toBe("mittel");

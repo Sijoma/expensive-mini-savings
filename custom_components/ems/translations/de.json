@@ -132,6 +132,20 @@
     "prognose_zuruecksetzen": {
       "name": "Prognose zurücksetzen",
       "description": "Setzt die Summe der Prognose auf 0; der Vergleich mit der gemessenen Ersparnis beginnt neu."
+    },
+    "entladung_stoppen": {
+      "name": "Entladung stoppen",
+      "description": "Der Akku entlädt sich für die angegebene Dauer nicht, die Energie bleibt für später (z. B. solange die Waschmaschine läuft). Wirkt in jedem Modus ohne Freigabe; ein geplantes Laden aus dem Netz läuft weiter. Danach gilt wieder der Plan.",
+      "fields": {
+        "dauer": {
+          "name": "Dauer",
+          "description": "Wie lange, 1 Minute bis 24 Stunden. Ein neuer Stopp ersetzt einen laufenden."
+        }
+      }
+    },
+    "entladestopp_beenden": {
+      "name": "Entladestopp beenden",
+      "description": "Beendet einen Entladestopp sofort; danach gilt wieder der Plan."
     }
   }
 }
