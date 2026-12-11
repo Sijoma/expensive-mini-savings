@@ -132,7 +132,7 @@ class TargetSensor(ExecutorEntity, SensorEntity):
             "plan_aktuell": ex.coordinator.plan_fresh(dt_util.now()),
             "ist": ex.inverter(),
             "gesetzt": ex.state["set_by_ems"],
-            "von_hand": ex.by_hand,
+            "von_hand": ex.intent.by_hand,
         }
 
 

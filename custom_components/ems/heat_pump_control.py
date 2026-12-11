@@ -37,8 +37,10 @@ ON_AFTER_S = 600
 IMPORT_OFF_W = 300
 """Off: import above this, or the battery discharging with more than DISCHARGE_OFF_W, ..."""
 DISCHARGE_OFF_W = 300
-OFF_AFTER_S = 300
-"""... for 5 min."""
+OFF_AFTER_S = 60
+"""... for 1 min: a boost must not run on battery or grid power (measured 23.11.–01.12.2026: with 5 min it
+took up to 0.5 kWh from the battery at its end, worth the expensive evening). The 30 min pause keeps it
+from flickering."""
 PAUSE_S = 1800
 """After a boost ended, the next one waits this long."""
 SOC_ABOVE = 80
@@ -114,9 +116,9 @@ def rules(r: Readings, t: Timers) -> tuple[bool, str]:
         if now >= OFF_AT or now < ON_FROM:
             return False, "Spätestens um 17 Uhr zurück auf normal"
         if _held(t.import_high, r.now, OFF_AFTER_S):
-            return False, f"Seit 5 min mehr als {IMPORT_OFF_W} W aus dem Netz"
+            return False, f"Seit {OFF_AFTER_S // 60} min mehr als {IMPORT_OFF_W} W aus dem Netz"
         if _held(t.discharge_high, r.now, OFF_AFTER_S):
-            return False, f"Akku entlädt seit 5 min mit mehr als {DISCHARGE_OFF_W} W"
+            return False, f"Akku entlädt seit {OFF_AFTER_S // 60} min mit mehr als {DISCHARGE_OFF_W} W"
         return True, "PV-Überschuss reicht weiter"
     if _held(t.export_high, r.now, ON_AFTER_S):
         why = f"Seit 10 min mehr als {EXPORT_ON_W} W Einspeisung"

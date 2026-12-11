@@ -95,9 +95,9 @@ class ApprovalLifecycle(RuleBasedStateMachine):
 
     def _step(self, name: str) -> None:
         self.just = name
-        self.target = c.target(
-            self.mode, self.blocks, ms(self.now), True, self.approval, self.target, self.soc
-        )
+        self.target = c.intent(
+            self.mode, self.blocks, ms(self.now), True, self.approval, c.Intent(self.target), self.soc
+        ).action
 
     # ---- rules after every step ----
 

@@ -92,6 +92,20 @@ def _duration(seconds: float) -> str:
     return " ".join(p for p in (f"{h} h" if h else "", f"{m} min" if m or not h else "") if p)
 
 
+def _section(block: PlanBlock) -> str:
+    von = dt_util.as_local(dt_util.utc_from_timestamp(block.start_ms / 1000))
+    bis = dt_util.as_local(dt_util.utc_from_timestamp(block.end_ms / 1000))
+    return f"{von:%H:%M}–{bis:%H:%M}, Ø {block.ct} ct"
+
+
+def _intent_from_store(state: dict[str, Any]) -> c.Intent:
+    """The intent before a restart, from what the EMS set and the running block: otherwise the first
+    decision after the restart would see a change of owner and split the booking."""
+    action = c.as_target(state.get("set_by_ems") or c.NORMAL)
+    record = state.get("running_block") or {}
+    return c.Intent(action, by_hand=action == c.HOLD and bool(record.get("von_hand")))
+
+
 def _local(ms: int) -> datetime:
     return dt_util.as_local(dt_util.utc_from_timestamp(ms / 1000))
 
@@ -172,8 +186,8 @@ class Executor:
         """Which hold runs while the target is HOLD (with or without PV); not stored, decided anew."""
         self._surplus: collections.deque[float | None] = collections.deque(maxlen=sw.SURPLUS_SAMPLES)
         """PV surplus at the last minutes (sw.typical_surplus)."""
-        self.by_hand = False
-        """The target is a hold only because of the manual stop (the plan wants normal operation)."""
+        self.intent = c.Intent()
+        """What should run and on whose behalf (control.intent); `target` is its action."""
         self._stop_timer: Callable[[], None] | None = None
         self.is_pending = False
         self.pending_since: datetime | None = None
@@ -214,6 +228,7 @@ class Executor:
         # without PV does not switch to the hold with PV before the first decision (no time yet: the
         # first one applies at once)
         self.hold = sw.HoldVariant(no_pv=self.state.get("set_by_ems") == c.HOLD_NO_PV)
+        self.intent = _intent_from_store(self.state)
         self.settings.bind(self.state)
 
     def _start_ledger(self) -> None:
@@ -321,10 +336,12 @@ class Executor:
         if hold.no_pv != self.hold.no_pv and self.target == c.HOLD:
             self.hass.async_create_task(self.apply("pv"))
         blocks = self.coordinator.latest_blocks()
-        args = (self.mode, blocks, _ms(now), self.coordinator.plan_fresh(now), self.approval, self.target,
-                self.inputs.soc())  # fmt: skip
-        new = c.target(*args, self.manual_stop)
-        self.by_hand = new != c.target(*args)
+        previous = self.intent
+        self.intent = c.intent(self.mode, blocks, _ms(now), self.coordinator.plan_fresh(now), self.approval,
+                               previous, self.inputs.soc(), self.manual_stop)  # fmt: skip
+        new = self.intent.action
+        if new == previous.action and not self.intent.same_run(previous):
+            self._owner_changed(now)
         pending = c.pending(self.mode, blocks, _ms(now), self.approval)
         if pending and not self.is_pending:
             self.pending_since = now
@@ -660,31 +677,9 @@ class Executor:
             self.log("Geschaltet", f"{current} → {goal} ({why})")
             self._changed()
             return
-        counters = self.inputs.counters()
-        record = self.state.get("running_block")
-        if record and record.get("action") in ("h", "l"):
-            kwh, eur = c.book(record, counters)
-            self._book(record, kwh, eur, now)
-            self.state["running_block"] = None
-        block = None
-        by_hand = self.by_hand and goal in c.HOLDS
-        if goal in c.CODE:
-            code = c.CODE[goal]
-            block = None if by_hand else next(
-                (
-                    b
-                    for b in self.coordinator.latest_blocks()
-                    if b.code == code and b.start_ms <= _ms(now) < b.end_ms
-                ),
-                None,
-            )  # fmt: skip
-            record = c.start_record(code, now.isoformat(timespec="minutes"), counters, block)
-            self.state["running_block"] = {**record, "von_hand": True} if by_hand else record
-        section = ""
-        if block and goal != c.NORMAL:
-            von = dt_util.as_local(dt_util.utc_from_timestamp(block.start_ms / 1000))
-            bis = dt_util.as_local(dt_util.utc_from_timestamp(block.end_ms / 1000))
-            section = f"{von:%H:%M}–{bis:%H:%M}, Ø {block.ct} ct"
+        block = self._rebook(goal, now)
+        by_hand = self.intent.by_hand and goal in c.HOLDS
+        section = _section(block) if block and goal != c.NORMAL else ""
         text = f"{current} → {goal}"
         if section:
             text += f" (Plan {section})"
@@ -702,6 +697,43 @@ class Executor:
             await self.hass.services.async_call("logbook", "log", data, blocking=False)
         if self.mode == c.AUTOMATIC and goal != c.NORMAL and not by_hand:
             await self.notify("🔋 EMS", f"{c.as_target(goal)} {section}".strip(), tag="ems-akku-info")
+
+    def _rebook(self, goal: str, now: datetime) -> PlanBlock | None:
+        """The run changed: book the running block and start the record of the new one (`goal`, the
+        setting that runs now). Returns the plan block the new record belongs to."""
+        counters = self.inputs.counters()
+        record = self.state.get("running_block")
+        if record and record.get("action") in ("h", "l"):
+            kwh, eur = c.book(record, counters)
+            self._book(record, kwh, eur, now)
+            self.state["running_block"] = None
+        if goal not in c.CODE:
+            return None
+        code = c.CODE[goal]
+        by_hand = self.intent.by_hand and goal in c.HOLDS
+        block = self.intent.block
+        block = block if block and not by_hand and block.code == code else None
+        record = c.start_record(code, now.isoformat(timespec="minutes"), counters, block)
+        self.state["running_block"] = {**record, "von_hand": True} if by_hand else record
+        return block
+
+    def _owner_changed(self, now: datetime) -> None:
+        """The same hold goes on, but its owner changed (a stop ended into the plan's hold, or began
+        during it): nothing switches, the booking is split. Only a hold that runs is booked; one that
+        has not been switched yet starts its record when it is."""
+        record = self.state.get("running_block")
+        goal = self.state.get("set_by_ems")
+        if not (record and record.get("action") == "h" and goal in c.HOLDS):
+            return
+        block = self._rebook(goal, now)
+        if self.intent.by_hand:
+            stop = self.manual_stop
+            until = f" bis {_local(stop.until_ms):%H:%M}" if stop else ""
+            text = f"{c.HOLD} läuft jetzt von Hand weiter{until}"
+        else:
+            text = f"{c.HOLD} läuft jetzt nach Plan weiter" + (f" (Plan {_section(block)})" if block else "")
+        self.log("Stopp", text)
+        self._changed()
 
     def _book(self, record: dict[str, Any], kwh: float, eur: float, now: datetime) -> None:
         """Note a finished block with its measured quantity and what the plan expected of it. A record of

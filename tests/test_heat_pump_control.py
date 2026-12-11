@@ -124,9 +124,10 @@ BOOSTED = replace(SUNNY, boosted=True)
     ("changes", "timers", "on"),
     [
         ({}, hp.Timers(), True),  # a running boost needs no ongoing export, only no import
-        ({}, hp.Timers(import_high=NOON - timedelta(minutes=5)), False),
-        ({}, hp.Timers(import_high=NOON - timedelta(minutes=4, seconds=59)), True),
-        ({}, hp.Timers(discharge_high=NOON - timedelta(minutes=5)), False),
+        ({}, hp.Timers(import_high=NOON - timedelta(minutes=1)), False),
+        ({}, hp.Timers(import_high=NOON - timedelta(seconds=59)), True),
+        ({}, hp.Timers(discharge_high=NOON - timedelta(minutes=1)), False),
+        ({}, hp.Timers(discharge_high=NOON - timedelta(seconds=59)), True),
         ({"now": at(16, 59)}, hp.Timers(), True),
         ({"now": at(17, 0)}, hp.Timers(), False),
         ({"now": at(23, 0)}, hp.Timers(), False),

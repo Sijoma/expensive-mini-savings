@@ -20,6 +20,10 @@ _Avoid_: discharge lock, pause
 A hold the user starts by hand for a set time ("Entladung stoppen"), in any mode and without approval; a planned grid charge still runs, afterwards the plan applies again.
 _Avoid_: pause, override, Entladestopp (in code)
 
+**Intent**:
+The action that should run at the battery in the current quarter hour, and on whose behalf: the plan's, or by hand (a manual stop). A booking starts or ends when the intent's action or owner changes, even if the inverter does not switch.
+_Avoid_: target, soll (target stays the code name for the setting being switched to)
+
 **Grid charge**:
 The action that charges the battery from the grid at a cheap price.
 _Avoid_: force charge, Netzladen (in code)

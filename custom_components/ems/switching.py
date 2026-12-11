@@ -99,7 +99,7 @@ class Situation:
 
     mode: str
     target: str
-    """What should run according to plan and approvals (control.target)."""
+    """What should run according to plan and approvals (control.intent, its action)."""
     current: str
     """What the inverter reports (control.inverter_state)."""
     ready: bool

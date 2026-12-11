@@ -47,7 +47,7 @@ The name is honest: on a 10 kWh battery with a dynamic tariff the savings are re
    for approval by push, measures the savings, keeps a log and learns the load profile.
 7. **Heat pump PV boost** (`heat_pump_control.py` rules, `heat_pump_executor.py`), optional. Switches SG Ready
    "boosted" on live PV surplus: export > 1.2 kW or battery charging > 2.5 kW for 10 min, 09:00–16:30,
-   battery > 80 %; off after 5 min of import or battery discharge, at 17:00 at the latest, 30 min pause.
+   battery > 80 %; off after 1 min of import or battery discharge, at 17:00 at the latest, 30 min pause.
    Own mode (`Nur planen` / `Automatisch`), never touches a block or a boost it did not set.
 
 ## Layout

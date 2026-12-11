@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from test_executor import block_now, with_plan
 from conftest import DISCHARGE, FORCED, MODE, POWER
 from custom_components.ems import control as c
 from custom_components.ems import switching as sw
+from custom_components.ems.adapter import PlanBlock
 
 HOLD_NO_PV = [(FORCED, c.FORCED_STOP), (MODE, c.FORCED_MODE), (DISCHARGE, 5900)]
 BACK_TO_NORMAL = [(FORCED, c.FORCED_STOP), (MODE, c.SELF_CONSUMPTION), (DISCHARGE, 5900)]
@@ -45,7 +47,7 @@ async def test_stop_holds_for_the_duration_then_the_plan_runs_again(
     await hass.services.async_call("ems", "entladung_stoppen", {"dauer": {"hours": 1}}, blocking=True)
     await hass.async_block_till_done()
     assert inverter["calls"] == HOLD_NO_PV
-    assert ems.target == c.HOLD and ems.by_hand
+    assert ems.target == c.HOLD
     stopped = hass.states.get("binary_sensor.ems_entladestopp")
     assert stopped.state == "on" and stopped.attributes["dauer_min"] == 60
     assert hass.states.get("sensor.ems_akku_soll").attributes["von_hand"] is True
@@ -107,7 +109,7 @@ async def test_a_planned_grid_charge_runs_during_a_stop(hass, ems, inverter, mon
     ems.state["mode"] = c.AUTOMATIC
     await ems.stop_discharge(3600)
     await hass.async_block_till_done()
-    assert ems.target == c.CHARGE and not ems.by_hand
+    assert ems.target == c.CHARGE
     assert inverter["calls"][:3] == [(POWER, 5000), (FORCED, c.FORCED_CHARGE), (MODE, c.FORCED_MODE)]
 
     # the charge block ends, the stop goes on: hold
@@ -115,8 +117,46 @@ async def test_a_planned_grid_charge_runs_during_a_stop(hass, ems, inverter, mon
     inverter["calls"].clear()
     ems.evaluate()
     await hass.async_block_till_done()
-    assert ems.target == c.HOLD and ems.by_hand
+    assert ems.target == c.HOLD
     assert inverter["calls"] == HOLD_NO_PV
+
+
+async def test_a_stop_ending_into_the_plans_hold_books_both_parts(hass, ems, inverter, monkeypatch, freezer):
+    """The hold goes on without a switch when the stop ends where the plan's own hold begins, but the
+    booking is split: the part by hand, then the plan's block with its savings."""
+    night(hass)
+    sent = pushes(hass, ems)
+    ems.state["mode"] = c.AUTOMATIC
+    with_plan(ems, monkeypatch, [])
+    await ems.stop_discharge(1800)
+    await hass.async_block_till_done()
+    stop = ems.manual_stop
+    by_hand = replace(block_now("h", minutes_ago=0, length=30, spart=None), manual=True)
+    plans = PlanBlock(
+        start_ms=stop.until_ms, end_ms=stop.until_ms + 3600_000, code="h", kwh=0.0, ct=40.0,
+        saves_eur=0.5, grid_kwh=1.0, reason="Test",
+    )  # fmt: skip
+    with_plan(ems, monkeypatch, [by_hand, plans])
+    ems.evaluate()
+    await hass.async_block_till_done()
+    assert ems.state["running_block"]["von_hand"] is True
+    inverter["calls"].clear()
+
+    hass.states.async_set("sensor.total_imported_energy", "500.5")
+    freezer.tick(timedelta(minutes=30))
+    with_plan(ems, monkeypatch, [by_hand, plans])  # the 15-min replan keeps the plan fresh
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert inverter["calls"] == []  # the same hold runs on
+    assert ems.target == c.HOLD and not ems.stop_active()
+    item = ems.state["savings"]["items"][0]
+    assert item["was"] == "h" and item["von_hand"] is True and item["betrag"] == 0
+    running = ems.state["running_block"]
+    assert running["action"] == "h" and "von_hand" not in running and running["saves_eur"] == 0.5
+    assert hass.states.get("sensor.ems_akku_soll").attributes["von_hand"] is False
+    texts = [e["text"] for e in ems.state["log"]]
+    assert any(t.startswith("Entladung gesperrt läuft jetzt nach Plan weiter") for t in texts)
+    assert sent == []
 
 
 async def test_stop_never_overrides_a_foreign_setting(hass, ems, inverter, monkeypatch, freezer):
@@ -147,6 +187,8 @@ async def test_stop_survives_a_restart(hass, ems, inverter, monkeypatch, freezer
     await hass.async_block_till_done()
     assert ems.stop_active() and ems.target == c.HOLD
     assert inverter["calls"] == []
+    # the run goes on as the user's: no booking split by the restart
+    assert ems.state["running_block"]["von_hand"] is True and ems.state["savings"]["items"] == []
 
     # it ends on time after the restart, too
     with_plan(ems, monkeypatch, [])

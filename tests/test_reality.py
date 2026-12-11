@@ -51,6 +51,9 @@ KNOWN_DEVIATIONS = {
     "modelled, mean deviation -2.8 points",
     "2026-11-08": "holds via the discharge limit (before 0.11) with PV about equal to consumption charge "
     "more than modelled, mean deviation -2.2 points",
+    "2026-12-10": "since 2026-12-03 the inverter delivers ~0.95 instead of ~0.98 kWh AC per kWh of SoC when "
+    "discharging (its own counters, charging unchanged, battery 24-35 °C, no firmware change); unexplained, "
+    "watched before refitting efficiency_discharge. Max deviation 6.3 points at 19:15, mean +1.6",
 }
 """2026-11-16 (#57) and the December days drifted because the inverter's ~100 W own draw during the day was
 not modelled (simulation.day_draw); fixed."""

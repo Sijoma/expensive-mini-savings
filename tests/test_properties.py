@@ -75,19 +75,45 @@ def test_as_number_never_raises_and_never_returns_nan(value):
 
 @given(blocks, st.sampled_from(c.MODES), st.floats(0, 100), st.sampled_from([c.NORMAL, c.HOLD, c.CHARGE]))
 def test_target_rules(items, mode, soc, active):
-    assert c.target(mode, items, NOW_MS, False, c.Approval(), active, soc) == c.NORMAL  # no fresh plan
-    target = c.target(mode, items, NOW_MS, True, c.Approval(), active, soc)
+    previous = c.Intent(active)
+    stale = c.intent(mode, items, NOW_MS, False, c.Approval(), previous, soc)
+    assert stale.action == c.NORMAL  # no fresh plan
+    target = c.intent(mode, items, NOW_MS, True, c.Approval(), previous, soc).action
     if mode in (c.PLAN_ONLY, c.WITH_APPROVAL):
         assert target == c.NORMAL  # plan only, or nothing approved
     if soc >= c.CHARGE_STOP_SOC:
         assert target != c.CHARGE
-    assert c.target(mode, items, NOW_MS, True, c.Approval(), active, None) != c.CHARGE  # SoC unknown
+    unknown = c.intent(mode, items, NOW_MS, True, c.Approval(), previous, None)
+    assert unknown.action != c.CHARGE  # SoC unknown
+
+
+@given(
+    blocks,
+    st.sampled_from(c.MODES),
+    st.one_of(st.none(), st.floats(0, 100)),
+    st.sampled_from([c.NORMAL, c.HOLD, c.CHARGE]),
+    st.booleans(),
+    st.one_of(st.none(), st.tuples(st.integers(-8, 8), st.integers(1, 16))),
+)
+def test_an_intent_is_by_hand_only_as_a_hold_during_a_stop(items, mode, soc, active, was_by_hand, stop):
+    manual = None
+    if stop:
+        manual = c.ManualStop(NOW_MS + stop[0] * QUARTER, NOW_MS + (stop[0] + stop[1]) * QUARTER)
+    previous = c.Intent(active, by_hand=was_by_hand and active == c.HOLD)
+    result = c.intent(mode, items, NOW_MS, True, c.Approval(), previous, soc, manual)
+    if result.by_hand:
+        assert c.stop_active(manual, NOW_MS) and result.action == c.HOLD and result.block is None
+    if result.block is not None:
+        assert result.block.code == c.CODE[result.action] and not result.block.manual
+        assert result.block.start_ms <= NOW_MS < result.block.end_ms
+    if result.action == c.NORMAL:
+        assert result.block is None
 
 
 @given(blocks, st.floats(0, 100))
 def test_nothing_runs_in_approval_mode_that_was_not_approved(items, soc):
     approved = c.approve(items, NOW, c.Approval())
-    target = c.target(c.WITH_APPROVAL, items, NOW_MS, True, approved, c.NORMAL, soc)
+    target = c.intent(c.WITH_APPROVAL, items, NOW_MS, True, approved, c.Intent(c.NORMAL), soc).action
     if target != c.NORMAL:
         assert (
             c.CODE[target] in approved.codes or target == c.HOLD
@@ -315,7 +341,7 @@ def test_hold_variant_over_a_day_never_toggles_faster_than_allowed(minutes):
 # ---- heat pump PV boost ----
 # The rules of the former automation, written out here (not taken from the module, so a changed constant
 # fails): on after 10 min of export > 1200 W or charging > 2500 W, 09:00–16:30, battery > 80 %, 30 min
-# pause; off after 5 min of import or discharge > 300 W, at 17:00 at the latest.
+# pause; off after 1 min of import or discharge > 300 W, at 17:00 at the latest.
 ON_FROM, ON_UNTIL, OFF_AT = time(9), time(16, 30), time(17)
 
 DAY_START = datetime(2026, 11, 17, 0, 0, tzinfo=TZ)
@@ -353,7 +379,7 @@ start_minutes = st.one_of(
 def test_heat_pump_boost_follows_the_rules_over_a_day(start_min, minutes, foreign_start):
     """Closed loop, one reading per minute, every switch confirmed at once. Checks the automation's rules from
     the trace itself: a boost starts only after 10 min of surplus, between 9:00 and 16:30, above 80 %, in
-    the normal program and 30 min after the last one; it ends after 5 min of import or discharge and at
+    the normal program and 30 min after the last one; it ends after 1 min of import or discharge and at
     17:00; a boost the EMS did not set is never touched."""
     timers, boosted, changed_at, own = hp.Timers(), foreign_start, None, False
     history: list[tuple[float | None, float | None]] = []
@@ -372,12 +398,12 @@ def test_heat_pump_boost_follows_the_rules_over_a_day(start_min, minutes, foreig
             continue
         t = now.time()
         if own:
-            last6 = history[-6:]
+            last2 = history[-2:]  # high at 2 readings = 1 min
             must_end = (t >= OFF_AT or t < ON_FROM) or (
-                len(last6) == 6
+                len(last2) == 2
                 and (
-                    all(g is not None and g > 300 for g, _ in last6)
-                    or all(b is not None and b > 300 for _, b in last6)
+                    all(g is not None and g > 300 for g, _ in last2)
+                    or all(b is not None and b > 300 for _, b in last2)
                 )
             )
             assert (d.kind is hp.Kind.SWITCH and not d.on) == must_end  # ends exactly when it must
@@ -393,13 +419,13 @@ def test_heat_pump_boost_follows_the_rules_over_a_day(start_min, minutes, foreig
             )
             assert changed_at is None or (now - changed_at).total_seconds() >= 30 * 60
         else:
-            last6 = history[-6:]
+            last2 = history[-2:]
             late = t >= OFF_AT or t < ON_FROM
             assert late or (
-                len(last6) == 6
+                len(last2) == 2
                 and (
-                    all(g is not None and g > 300 for g, _ in last6)
-                    or all(b is not None and b > 300 for _, b in last6)
+                    all(g is not None and g > 300 for g, _ in last2)
+                    or all(b is not None and b > 300 for _, b in last2)
                 )
             )
         assert d.on != boosted

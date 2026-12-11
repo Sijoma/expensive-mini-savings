@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -38,7 +39,7 @@ APPROVED = c.Approval(until_ms=ms(NOW) + 24 * 60 * MIN, codes=frozenset({"h", "l
 def tgt(
     blocks, *, mode=c.AUTOMATIC, fresh=True, approval=APPROVED, active=c.NORMAL, soc=50.0, at=0, stop=None
 ):
-    return c.target(mode, blocks, ms(NOW) + at * MIN, fresh, approval, active, soc, stop)
+    return c.intent(mode, blocks, ms(NOW) + at * MIN, fresh, approval, c.Intent(active), soc, stop).action
 
 
 LEARN_AT = datetime(2026, 11, 10, 19, 0, 10, tzinfo=TZ)
@@ -289,7 +290,9 @@ def test_block_runs_from_its_first_to_its_last_millisecond():
     b = block("h", 0, 60)
     others = [block("l", -120, 30), b]  # a block that does not match is skipped, not the end of the search
     for now_ms, expected in [(b.start_ms, c.HOLD), (b.end_ms - 1, c.HOLD), (b.end_ms, c.NORMAL)]:
-        assert c.target(c.AUTOMATIC, others, now_ms, True, APPROVED, c.NORMAL, 50.0) == expected
+        assert (
+            c.intent(c.AUTOMATIC, others, now_ms, True, APPROVED, c.Intent(c.NORMAL), 50.0).action == expected
+        )
     assert c.offered([b], b.end_ms) == [] and c.offered([b], b.end_ms - 1) == [b]
 
 
@@ -300,7 +303,10 @@ def test_minimum_saving_and_length_are_inclusive():
 
 def test_approval_holds_until_its_last_millisecond():
     a = c.Approval(until_ms=ms(NOW), codes=frozenset({"h"}))
-    assert c.target(c.WITH_APPROVAL, [block("h", -30, 60)], ms(NOW), True, a, c.NORMAL, 50.0) == c.HOLD
+    assert (
+        c.intent(c.WITH_APPROVAL, [block("h", -30, 60)], ms(NOW), True, a, c.Intent(c.NORMAL), 50.0).action
+        == c.HOLD
+    )
     grown = c.Approval(until_ms=ms(NOW), codes=frozenset({"l"}), kwh=0.0)
     assert c.pending(c.WITH_APPROVAL, [block("l", -15, 30, kwh=3.0)], ms(NOW), grown)  # over the amount
 
@@ -413,8 +419,63 @@ def test_manual_stop_lets_a_planned_grid_charge_run():
 def test_manual_stop_runs_from_its_first_to_its_last_millisecond():
     assert tgt([], stop=STOP, at=-10) == c.HOLD
     assert tgt([], stop=STOP, at=-11) == c.NORMAL
-    assert c.target(c.AUTOMATIC, [], STOP.until_ms - 1, True, APPROVED, c.NORMAL, 50.0, STOP) == c.HOLD
-    assert c.target(c.AUTOMATIC, [], STOP.until_ms, True, APPROVED, c.HOLD, 50.0, STOP) == c.NORMAL
+    assert (
+        c.intent(c.AUTOMATIC, [], STOP.until_ms - 1, True, APPROVED, c.Intent(c.NORMAL), 50.0, STOP).action
+        == c.HOLD
+    )
+    assert (
+        c.intent(c.AUTOMATIC, [], STOP.until_ms, True, APPROVED, c.Intent(c.HOLD), 50.0, STOP).action
+        == c.NORMAL
+    )
+
+
+NOTHING = c.Intent()
+
+
+def owner(blocks, *, previous=NOTHING, at=0, stop=STOP, soc=50.0) -> c.Intent:
+    return c.intent(c.AUTOMATIC, blocks, ms(NOW) + at * MIN, True, APPROVED, previous, soc, stop)
+
+
+def test_a_stop_ending_into_the_plans_own_hold_hands_the_run_to_the_plan():
+    """Stop until +50, the plan's hold from there: the hold goes on without a switch, but the run (and
+    its booking) changes from by hand to the plan's block."""
+    plans = replace(block("h", 50, 60), reason="Plan")
+    blocks = [replace(block("h", -10, 60, spart=None), manual=True), plans]
+    during = owner(blocks, at=49)
+    assert during == c.Intent(c.HOLD, by_hand=True)
+    after = owner(blocks, previous=during, at=50)
+    assert after == c.Intent(c.HOLD, block=plans)
+    assert after.action == during.action and not after.same_run(during)
+
+
+def test_a_stop_during_the_plans_hold_hands_the_run_to_the_user():
+    plans = block("h", -10, 60)
+    before = owner([plans], stop=None)
+    assert before == c.Intent(c.HOLD, block=plans)
+    # the replan after the stop marks the hold in the stop's quarter hours as the user's
+    replanned = [replace(block("h", -10, 60, spart=None), manual=True)]
+    during = owner(replanned, previous=before)
+    assert during == c.Intent(c.HOLD, by_hand=True)
+    assert not during.same_run(before)
+
+
+def test_a_grid_charge_during_a_stop_stays_the_plans():
+    charge = block("l", -10, 60, kwh=3)
+    assert owner([charge]) == c.Intent(c.CHARGE, block=charge)
+    # full: the charge holds, still the plan's run, but no hold block to book against
+    assert owner([charge], previous=c.Intent(c.CHARGE, block=charge), soc=98) == c.Intent(c.HOLD)
+
+
+def test_a_stop_ending_into_normal_operation_ends_the_run():
+    during = owner([], at=49)
+    after = owner([], previous=during, at=50)
+    assert after == c.Intent() and not after.same_run(during)
+
+
+def test_a_replanned_block_does_not_end_the_run():
+    moved = c.Intent(c.HOLD, block=block("h", -10, 75))
+    assert moved.same_run(c.Intent(c.HOLD, block=block("h", -10, 60)))
+    assert not moved.same_run(c.Intent(c.CHARGE))
 
 
 def test_manual_stop_duration_is_clamped_and_replaces():

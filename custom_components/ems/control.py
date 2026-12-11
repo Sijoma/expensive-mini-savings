@@ -159,23 +159,49 @@ def stop_active(stop: ManualStop | None, now_ms: int) -> bool:
     return stop is not None and stop.active(now_ms)
 
 
-def target(
+@dataclass(frozen=True)
+class Intent:
+    """What should run at the battery in this quarter hour, and on whose behalf: the plan's, or by hand
+    (a manual stop). A booking starts or ends when the action or the owner changes (`same_run`), even
+    if the inverter does not switch."""
+
+    action: str = NORMAL
+    by_hand: bool = False
+    block: PlanBlock | None = None
+    """The plan block the action belongs to: None for normal operation, for a hold by hand, and for a
+    grid charge that holds because the battery is full."""
+
+    def same_run(self, other: Intent) -> bool:
+        """Is this still the same run? Only a change of action or owner ends it: the plan is recomputed
+        every 15 min and may move its blocks, which must not split a booking."""
+        return self.action == other.action and self.by_hand == other.by_hand
+
+
+def intent(
     mode: str,
     blocks: Sequence[PlanBlock],
     now_ms: int,
     plan_fresh: bool,
     approval: Approval,
-    active: str,
+    previous: Intent,
     soc: float | None,
     stop: ManualStop | None = None,
-) -> str:
-    """What should run at the battery now. `active` is the current target (a running block is
-    finished even when it became too short or too small). A manual stop turns normal operation into a
-    hold, in every mode and also without a fresh plan; a grid charge of the plan runs on."""
-    result = _planned(mode, blocks, now_ms, plan_fresh, approval, active, soc)
-    if result == NORMAL and stop_active(stop, now_ms):
-        return HOLD
-    return result
+) -> Intent:
+    """What should run at the battery now, and whose decision it is. `previous` is the intent so far (a
+    running block is finished even when it became too short or too small). A manual stop turns normal
+    operation into a hold by hand, in every mode and also without a fresh plan; a grid charge of the
+    plan runs on and stays the plan's."""
+    action = _planned(mode, blocks, now_ms, plan_fresh, approval, previous.action, soc)
+    if action == NORMAL and stop_active(stop, now_ms):
+        return Intent(HOLD, by_hand=True)
+    return Intent(action, block=_plan_block(action, blocks, now_ms))
+
+
+def _plan_block(action: str, blocks: Sequence[PlanBlock], now_ms: int) -> PlanBlock | None:
+    code = CODE.get(action)
+    return next(
+        (b for b in blocks if b.code == code and not b.manual and b.start_ms <= now_ms < b.end_ms), None
+    )
 
 
 def _planned(
