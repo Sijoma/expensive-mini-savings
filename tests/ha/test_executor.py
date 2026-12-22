@@ -10,7 +10,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+import voluptuous as vol
 from homeassistant.core import ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -431,6 +433,73 @@ async def test_forecast_is_noted_once_per_day_and_can_be_reset(hass, ems, monkey
     assert float(state.state) == 0 and state.attributes["tage"] == []
     assert state.attributes["last_reset"] is not None
     assert ems.state["log"][0]["text"].startswith("Prognose zurückgesetzt (vorher 1,30 €)")
+
+
+async def test_away_switch_plans_with_the_recent_load_and_pauses_learning(hass, ems, monkeypatch):
+    switch = hass.states.get("switch.ems_abwesend")
+    assert switch.state == "off" and switch.attributes["seit"] is None
+    now = dt_util.now()
+    ems.state["load_profile"] = {
+        "values": [900.0] * 24, "meter": 2000.0, "at": (now - timedelta(hours=1)).isoformat(),
+    }  # fmt: skip
+    ems.state["recent_load"] = [[(now - timedelta(hours=h)).isoformat(), 200] for h in (3, 2)]
+    refreshed: list[bool] = []
+
+    async def refresh():
+        refreshed.append(True)
+
+    monkeypatch.setattr(ems.coordinator, "async_request_refresh", refresh)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.ems_abwesend"}, blocking=True)
+    await hass.async_block_till_done()
+    switch = hass.states.get("switch.ems_abwesend")
+    assert switch.state == "on" and switch.attributes["rechnet_mit_w"] == 200
+    assert ems.away and refreshed
+    assert ems.state["log"][0]["text"].startswith("Abwesend an: der Plan rechnet mit 200 W")
+    assert ems.settings.planned_profile(now) == [200.0] * 24
+
+    # one hour later the house used 0.3 kWh: remembered for the plan, not learned into the profile
+    hass.states.async_set("sensor.total_consumed_energy", "2000.3")
+    ems._learn(now)
+    await hass.async_block_till_done()
+    assert ems.state["load_profile"]["values"] == [900.0] * 24
+    assert ems.state["recent_load"][-1][1] == 300
+    assert hass.states.get("switch.ems_abwesend").attributes["rechnet_mit_w"] == 233
+
+    await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.ems_abwesend"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.ems_abwesend").state == "off" and not ems.away
+    assert ems.state["log"][0]["text"].startswith("Abwesend aus")
+    assert ems.settings.planned_profile(now) == [900.0] * 24
+
+
+async def test_learning_goes_on_when_at_home(hass, ems):
+    now = dt_util.now()
+    ems.state["load_profile"] = {
+        "values": [900.0] * 24, "meter": 2000.0, "at": (now - timedelta(hours=1)).isoformat(),
+    }  # fmt: skip
+    hass.states.async_set("sensor.total_consumed_energy", "2000.3")
+    ems._learn(now)
+    before = (now - timedelta(hours=1)).hour
+    assert ems.state["load_profile"]["values"][before] < 900
+    assert ems.state["recent_load"][-1][1] == 300
+
+
+async def test_load_profile_can_be_set_by_service(hass, ems, monkeypatch):
+    async def refresh():
+        return None
+
+    monkeypatch.setattr(ems.coordinator, "async_request_refresh", refresh)
+    profile = [500 + h for h in range(24)]
+    await hass.services.async_call("ems", "lastprofil_setzen", {"profil": profile}, blocking=True)
+    await hass.async_block_till_done()
+    assert ems.settings.load_profile() == [float(v) for v in profile]
+    assert ems.state["log"][0]["text"].startswith("Lastprofil von Hand gesetzt: im Mittel 512 W")
+
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call("ems", "lastprofil_setzen", {"profil": [500] * 23}, blocking=True)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("ems", "lastprofil_setzen", {"profil": [-5] * 24}, blocking=True)
+    assert ems.settings.load_profile() == [float(v) for v in profile]
 
 
 def quarter(start: str, action: str, soc: float, **values) -> dict:

@@ -457,6 +457,7 @@ export class EmsPlanView extends LitElement {
     const slots: SlotRow[] = a.slots ?? [];
     const target = configured(this.hass, this.config, "soll");
     const stop = runningStop(configured(this.hass, this.config, "entladestopp"));
+    const away = configured(this.hass, this.config, "abwesend");
     // a stop by hand turns the plan's normal operation into a hold: show what the battery really does
     const byHand = !!stop && target?.attributes.von_hand === true;
     const code = byHand ? "h" : (NAME_TO_CODE[plan.state] ?? "n");
@@ -629,6 +630,12 @@ export class EmsPlanView extends LitElement {
         : html`<p class="reason muted">
             Im Moment lohnt sich kein Eingriff. Der Akku deckt den Verbrauch, solange er Ladung hat.
           </p>`}
+      ${away?.state === "on"
+        ? html`<div class="warn" style="margin:-8px 0 20px">
+            Abwesend: Der Plan rechnet mit <b>${away.attributes.rechnet_mit_w ?? "–"} W</b> statt mit dem
+            Lastprofil. Ausschalten unter Einstellungen.
+          </div>`
+        : nothing}
       <div class="gauges">
         <div class="gauge">
           <div class="label">Akku</div>

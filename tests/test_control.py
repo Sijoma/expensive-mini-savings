@@ -6,6 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from custom_components.ems import control as c
 from custom_components.ems.adapter import PlanBlock
 
@@ -224,6 +226,50 @@ def test_load_profile_ignores_odd_readings():
         c.learn_profile(c.START_PROFILE, None, before, 1001.0, before + timedelta(hours=1)) == c.START_PROFILE
     )
     assert c.learn_profile([], 1000.0, before, 1000.0, before + timedelta(hours=1))[19] == round(1000 * 0.85)
+
+
+def test_hour_average_is_the_power_between_two_readings():
+    before = datetime(2026, 11, 10, 19, 0, 10, tzinfo=TZ)
+    assert c.hour_average(1000.0, before, 1000.3, before + timedelta(hours=1)) == pytest.approx(300)
+    assert c.hour_average(1000.0, before, 1000.3, before + timedelta(minutes=20)) is None  # not one hour
+    assert c.hour_average(1000.0, before, 999.0, before + timedelta(hours=1)) is None  # meter went back
+    assert c.hour_average(None, before, 1000.3, before + timedelta(hours=1)) is None
+
+
+def test_valid_profile_takes_24_plausible_values_only():
+    assert c.valid_profile([500.4] * 24) == [500] * 24
+    assert c.valid_profile([500] * 23) is None
+    assert c.valid_profile([500] * 23 + [-1]) is None
+    assert c.valid_profile([500] * 23 + [c.MAX_W]) is None
+    assert c.valid_profile([500] * 23 + [True]) is None
+    assert c.valid_profile("x" * 24) is None
+    assert c.valid_profile(None) is None
+
+
+def test_away_expects_the_mean_of_the_recent_hours():
+    now = datetime(2026, 12, 20, 12, 0, 10, tzinfo=TZ)
+    recent: list = []
+    for h, w in enumerate([180, 160, 400, 160]):  # a hot water charge in between
+        start = now - timedelta(hours=4 - h)
+        recent = c.remember_hour(recent, start, w, start + timedelta(hours=1))
+    assert c.away_load_w(recent, c.START_PROFILE, now) == pytest.approx(225)
+
+
+def test_away_keeps_only_the_window_and_has_a_floor():
+    now = datetime(2026, 12, 20, 12, 0, 10, tzinfo=TZ)
+    recent: list = []
+    for h in range(30):
+        start = now - timedelta(hours=30 - h)
+        recent = c.remember_hour(recent, start, 1000 if h < 18 else 50, start + timedelta(hours=1))
+    assert len(recent) == c.RECENT_HOURS
+    assert c.away_load_w(recent, c.START_PROFILE, now) == c.AWAY_MIN_W  # 12 × 50 W, raised to the floor
+
+
+def test_away_without_recent_hours_uses_the_profiles_lowest_hour():
+    now = datetime(2026, 12, 20, 12, 0, 10, tzinfo=TZ)
+    old = [[(now - timedelta(days=2)).isoformat(), 900]]  # HA was off: too old to count
+    assert c.away_load_w(old, c.START_PROFILE, now) == min(c.START_PROFILE)
+    assert c.away_load_w([["kaputt", 900]], [50] * 24, now) == c.AWAY_MIN_W
 
 
 def test_rejecting_a_running_grid_charge_leaves_nothing_pending():

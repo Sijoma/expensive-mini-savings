@@ -416,14 +416,65 @@ def learn_profile(
     """Blend the average power of the past hour into that hour's value (15 % new). Readings that are not
     about one hour apart, or implausible, change nothing."""
     profile = list(profile) if len(profile) == 24 else list(START_PROFILE)
-    if meter_before is None or meter_now is None or at_before is None:
-        return profile
-    seconds = (at_now - at_before).total_seconds()
-    if not 3000 < seconds < 4200:
-        return profile
-    w = (meter_now - meter_before) * 1000 * 3600 / seconds
-    if not 0 <= w < MAX_W:
+    w = hour_average(meter_before, at_before, meter_now, at_now)
+    if w is None or at_before is None:
         return profile
     h = at_before.hour
     profile[h] = round(profile[h] * (1 - LEARN_SHARE) + w * LEARN_SHARE)
     return profile
+
+
+def hour_average(
+    meter_before: float | None, at_before: datetime | None, meter_now: float | None, at_now: datetime
+) -> float | None:
+    """Average power (W) between two meter readings (kWh) about one hour apart; None if they are not, or if
+    the result is implausible."""
+    if meter_before is None or meter_now is None or at_before is None:
+        return None
+    seconds = (at_now - at_before).total_seconds()
+    if not 3000 < seconds < 4200:
+        return None
+    w = (meter_now - meter_before) * 1000 * 3600 / seconds
+    return w if 0 <= w < MAX_W else None
+
+
+def valid_profile(values: Any) -> list[float] | None:
+    """24 hourly values in W (0 ≤ value < MAX_W), rounded; None for anything else."""
+    if not isinstance(values, Sequence) or isinstance(values, str) or len(values) != 24:
+        return None
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v < MAX_W for v in values):
+        return None
+    return [round(v) for v in values]
+
+
+# ---- away -------------------------------------------------------------------------------------
+
+RECENT_HOURS = 12
+"""While away the plan expects the mean of the hours measured in this window (the house's own base load,
+fridge, standby, hot water), instead of the learned profile."""
+AWAY_MIN_W = 100
+"""Lower bound for the expected consumption while away (a gap in the meter must not plan with 0 W)."""
+
+
+def remember_hour(recent: Sequence[Any], hour_start: datetime, w: float, now: datetime) -> list[list[Any]]:
+    """Add the average of the hour that started at `hour_start`; keep only the hours of the window."""
+    kept = [r for r in recent if _within(r, now)]
+    return [*kept, [hour_start.isoformat(timespec="minutes"), round(w)]][-RECENT_HOURS:]
+
+
+def _within(entry: Any, now: datetime) -> bool:
+    try:
+        start = datetime.fromisoformat(entry[0])
+    except (TypeError, ValueError, IndexError):
+        return False
+    return now - timedelta(hours=RECENT_HOURS + 1) <= start <= now
+
+
+def away_load_w(recent: Sequence[Any], profile: Sequence[float], now: datetime) -> float:
+    """Expected consumption (W) while nobody is home: the mean of the hours measured in the last
+    RECENT_HOURS, at least AWAY_MIN_W; without such hours the profile's lowest hour."""
+    values = [r[1] for r in recent if _within(r, now) and isinstance(r[1], int | float)]
+    if values:
+        return max(AWAY_MIN_W, sum(values) / len(values))
+    base = min(profile) if len(profile) == 24 else min(START_PROFILE)
+    return max(AWAY_MIN_W, float(base))

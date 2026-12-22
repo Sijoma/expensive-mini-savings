@@ -4,14 +4,17 @@ One place answers "which value does the plan use?". Precedence: an external enti
 integration (verschleiss / netzladeleistung) > a value fixed in configuration.yaml (verschleiss_ct /
 netzladeleistung_kw) > the value set in the app (stored by the executor) > the default. An external entity
 without a value falls back to the own value. The planner and the switching at the inverter read the same
-values. The load profile: the external entity's attribute `profil` if present, else the learned one.
+values. The load profile: the external entity's attribute `profil` if present, else the learned one;
+while away (switch "EMS Abwesend") the plan uses the consumption measured in the last hours instead.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from . import control as c
 from .const import (
     CONF_CAPACITY,
     CONF_GRID_CHARGE_POWER,
@@ -125,6 +128,20 @@ class PlannerSettings:
         if external is not None:
             return external
         return list((self._stored.get("load_profile") or {}).get("values") or [])
+
+    def away(self) -> bool:
+        """Nobody home (switch "EMS Abwesend"): the plan expects the measured base load."""
+        return bool((self._stored.get("away") or {}).get("on"))
+
+    def away_load_w(self, now: datetime) -> float:
+        """What the plan expects per hour while away (W), see control.away_load_w."""
+        return c.away_load_w(self._stored.get("recent_load") or [], self.load_profile(), now)
+
+    def planned_profile(self, now: datetime) -> list[float]:
+        """The profile the plan uses: the load profile, or while away the measured base load all day."""
+        if self.away():
+            return [self.away_load_w(now)] * 24
+        return self.load_profile()
 
     def battery(self) -> Battery:
         """The battery as planned: capacity and reserve from the inverter, wear and grid charge power."""

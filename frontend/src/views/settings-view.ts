@@ -18,6 +18,7 @@ export class EmsSettingsView extends LitElement {
   /** Values tapped but not yet confirmed by Home Assistant, per entity. */
   @state() private pending: Record<string, number> = {};
   @state() private error?: string;
+  @state() private awayError?: string;
 
   private timers: Record<string, number> = {};
   private profileFor?: unknown;
@@ -49,6 +50,52 @@ export class EmsSettingsView extends LitElement {
       delete rest[id];
       this.pending = rest;
     }
+  }
+
+  private async setAway(on: boolean) {
+    const e = configured(this.hass, this.config, "abwesend");
+    if (!e) return;
+    this.awayError = undefined;
+    try {
+      await this.hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: e.entity_id });
+    } catch (err) {
+      const message = (err as { message?: string }).message ?? String(err);
+      this.awayError = `Konnte nicht umgeschaltet werden (${message}). Bitte noch einmal versuchen.`;
+    }
+  }
+
+  private away() {
+    const e = configured(this.hass, this.config, "abwesend");
+    if (!e) return nothing;
+    const on = e.state === "on";
+    const w = e.attributes.rechnet_mit_w;
+    const since = e.attributes.seit ? new Date(e.attributes.seit) : undefined;
+    const sinceLabel = since
+      ? since.toLocaleString("de-DE", { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })
+      : undefined;
+    return html`<div class="setting">
+        <div>
+          <b id="set-away">Abwesend</b>
+          <div class="muted small">
+            ${on
+              ? html`An${sinceLabel ? ` seit ${sinceLabel}` : ""}. Der Plan rechnet mit ${w ?? "–"} W (Mittel der letzten
+                  Stunden) statt mit dem Lastprofil, und das Lastprofil lernt nicht.`
+              : html`Niemand zu Hause oder die Heizung aus? Dann rechnet der Plan mit dem gemessenen Verbrauch der letzten
+                  Stunden (gerade ${w ?? "–"} W), und das Lastprofil lernt die leeren Tage nicht mit.`}
+          </div>
+        </div>
+        <button
+          class="toggle ${on ? "on" : ""}"
+          role="switch"
+          aria-checked=${on ? "true" : "false"}
+          aria-labelledby="set-away"
+          ?disabled=${!available(e)}
+          @click=${() => this.setAway(!on)}
+        >
+          ${on ? "An" : "Aus"}
+        </button>
+      </div>
+      ${this.awayError ? html`<div class="warn error">${this.awayError}</div>` : nothing}`;
   }
 
   private number(key: string, confKey: string, label: string, unit: string, help: string) {
@@ -153,6 +200,27 @@ export class EmsSettingsView extends LitElement {
           font-variant-numeric: tabular-nums;
           font-weight: 600;
         }
+        .toggle {
+          min-width: 72px;
+          height: 44px;
+          border-radius: 22px;
+          border: 1px solid var(--divider-color);
+          background: transparent;
+          color: var(--primary-text-color);
+          font: inherit;
+          font-weight: 600;
+          cursor: pointer;
+          flex: none;
+        }
+        .toggle.on {
+          background: var(--primary-color);
+          border-color: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+        }
+        .toggle:disabled {
+          opacity: 0.4;
+          cursor: default;
+        }
         .facts {
           margin: 0;
           padding-left: 1.2em;
@@ -194,6 +262,7 @@ export class EmsSettingsView extends LitElement {
                     : ""}. Die aktuelle Stunde ist hervorgehoben.
                 </p>`
             : html`<p class="muted">Kein Lastprofil gesetzt. Der Planer rechnet mit 500 W rund um die Uhr.</p>`}
+          ${this.away()}
         </section>
         <section class="card" aria-labelledby="calc-title">
           <h2 id="calc-title"><ha-icon icon="mdi:calculator-variant-outline"></ha-icon>So rechnet der Planer</h2>

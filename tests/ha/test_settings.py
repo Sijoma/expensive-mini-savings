@@ -93,3 +93,16 @@ def test_own_entities_are_not_external_inputs(hass):
     s = settings(hass, conf, stored={WEAR: 12.0, "load_profile": {"values": [400.0] * 24}})
     assert s.wear().value == 12.0 and s.wear().external is None
     assert s.load_profile() == [400.0] * 24  # learned, not the sensor's own attribute
+
+
+def test_planned_profile_is_the_measured_base_load_while_away(hass):
+    from datetime import datetime, timedelta
+
+    now = datetime.fromisoformat("2026-12-20T12:00:10+01:00")
+    recent = [[(now - timedelta(hours=h)).isoformat(), 200] for h in (3, 2, 1)]
+    stored = {"load_profile": {"values": [900.0] * 24}, "recent_load": recent, "away": {"on": False}}
+    s = settings(hass, stored=stored)
+    assert s.planned_profile(now) == [900.0] * 24
+    stored["away"] = {"on": True, "since": now.isoformat()}
+    assert s.planned_profile(now) == [200.0] * 24
+    assert s.load_profile() == [900.0] * 24  # the learned profile itself stays as it is

@@ -146,6 +146,16 @@
     "entladestopp_beenden": {
       "name": "Entladestopp beenden",
       "description": "Beendet einen Entladestopp sofort; danach gilt wieder der Plan."
+    },
+    "lastprofil_setzen": {
+      "name": "Lastprofil setzen",
+      "description": "Setzt das gelernte Lastprofil auf feste Werte, z. B. auf den Stand vor einem Urlaub. Danach lernt es wie gewohnt weiter.",
+      "fields": {
+        "profil": {
+          "name": "Profil",
+          "description": "24 Werte in W, einer je Stunde ab 0 Uhr (wie das Attribut profil von sensor.ems_lastprofil)."
+        }
+      }
     }
   }
 }

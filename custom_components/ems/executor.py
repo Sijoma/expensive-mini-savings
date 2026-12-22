@@ -122,6 +122,8 @@ def empty_state() -> dict[str, Any]:
         "ledger": shadow.new_ledger(today),
         "forecast": {"value": 0.0, "last_day": None, "since": today, "days": []},
         "load_profile": {"values": list(c.START_PROFILE), "meter": None, "at": None},
+        "recent_load": [],
+        "away": {"on": False, "since": None},
         "wear_ct": WEAR_CT_DEFAULT,
         "grid_charge_kw": GRID_KW_DEFAULT,
         "requested_at": None,
@@ -538,6 +540,48 @@ class Executor:
         self._changed()
         await self.coordinator.async_request_refresh()
 
+    # ---- away and load profile ----
+
+    @property
+    def away(self) -> bool:
+        return self.settings.away()
+
+    @property
+    def away_since(self) -> datetime | None:
+        return dt_util.parse_datetime((self.state.get("away") or {}).get("since") or "")
+
+    async def set_away(self, on: bool) -> None:
+        """Switch "EMS Abwesend": while on, the plan expects the measured base load and the profile does
+        not learn."""
+        if on == self.away:
+            return
+        now = dt_util.now()
+        if on:
+            self.state["away"] = {"on": True, "since": now.isoformat(timespec="seconds")}
+            w = round(self.settings.away_load_w(now))
+            text = f"Abwesend an: der Plan rechnet mit {w} W statt mit dem Lastprofil"
+            self.log("Abwesend", f"{text}, das Lastprofil lernt nicht")
+        else:
+            since = self.away_since
+            took = f" nach {_duration((now - since).total_seconds())}" if since else ""
+            self.state["away"] = {"on": False, "since": None}
+            self.log("Abwesend", f"Abwesend aus{took}: der Plan rechnet wieder mit dem Lastprofil")
+        self._changed()
+        await self.coordinator.async_request_refresh()
+
+    async def set_profile(self, values: list[float]) -> None:
+        """Set the learned load profile by hand (action ems.lastprofil_setzen), e.g. back to the values
+        from before a holiday. Raises HomeAssistantError for anything but 24 plausible values."""
+        profile = c.valid_profile(values)
+        if profile is None:
+            raise HomeAssistantError(f"Lastprofil braucht 24 Werte in W (0 bis {c.MAX_W - 1})")
+        old = self.state["load_profile"].get("values") or c.START_PROFILE
+        self.state["load_profile"]["values"] = profile
+        mean, mean_before = round(sum(profile) / 24), round(sum(old) / len(old))
+        self.log("Lastprofil", f"Lastprofil von Hand gesetzt: im Mittel {mean} W (vorher {mean_before} W)")
+        self._changed()
+        await self.coordinator.async_request_refresh()
+
     # ---- switching ----
 
     async def apply(self, trigger: str) -> None:
@@ -879,11 +923,21 @@ class Executor:
 
     @callback
     def _learn(self, now: datetime) -> None:
+        """Every hour: remember the past hour's consumption and blend it into the profile, unless away
+        (an empty house would teach the profile a week of too little consumption)."""
         profile = self.state["load_profile"]
         before = dt_util.parse_datetime(profile.get("at") or "")
         meter = self.inputs.consumed_kwh()
         before_local = dt_util.as_local(before) if before else None
-        profile["values"] = c.learn_profile(profile["values"], profile.get("meter"), before_local, meter, now)
+        w = c.hour_average(profile.get("meter"), before_local, meter, now)
+        if w is not None and before_local is not None:
+            self.state["recent_load"] = c.remember_hour(
+                self.state.get("recent_load") or [], before_local, w, now
+            )
+        if not self.settings.away():
+            profile["values"] = c.learn_profile(
+                profile["values"], profile.get("meter"), before_local, meter, now
+            )
         profile["meter"] = meter
         profile["at"] = now.isoformat()
         self._changed()

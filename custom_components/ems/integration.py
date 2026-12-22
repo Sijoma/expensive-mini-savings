@@ -56,7 +56,10 @@ from .recorder import MeasurementRecorder
 from .runtime import EmsRuntime
 from .settings import PlannerSettings
 
-PLATFORMS = [Platform.SENSOR, Platform.SELECT, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.BUTTON]
+PLATFORMS = [
+    Platform.SENSOR, Platform.SELECT, Platform.BINARY_SENSOR,
+    Platform.NUMBER, Platform.BUTTON, Platform.SWITCH,
+]  # fmt: skip
 
 OWN_ENTITY_IDS = {
     "sensor.ems_akku_soll",
@@ -218,7 +221,7 @@ async def _reload_on_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 SERVICES = (
     "freigeben", "ablehnen", "freigabe_zuruecknehmen", "prognose_zuruecksetzen", "entladung_stoppen",
-    "entladestopp_beenden",
+    "entladestopp_beenden", "lastprofil_setzen",
 )  # fmt: skip
 
 
@@ -265,6 +268,12 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, "entladung_stoppen", stop_discharge, schema=STOP_SCHEMA)
     hass.services.async_register(DOMAIN, "entladestopp_beenden", end_stop)
 
+    async def set_profile(call: ServiceCall) -> None:
+        if ex := executor():
+            await ex.set_profile(call.data["profil"])
+
+    hass.services.async_register(DOMAIN, "lastprofil_setzen", set_profile, schema=PROFILE_SCHEMA)
+
 
 STOP_SCHEMA = vol.Schema(
     {
@@ -275,3 +284,10 @@ STOP_SCHEMA = vol.Schema(
     }
 )
 """ems.entladung_stoppen: dauer as {hours, minutes}, "01:30" or seconds; one minute to one day."""
+
+
+PROFILE_SCHEMA = vol.Schema(
+    {vol.Required("profil"): vol.All(cv.ensure_list, [vol.Coerce(float)], vol.Length(min=24, max=24))}
+)
+"""ems.lastprofil_setzen: 24 values in W, index = local hour (like the attribute `profil` of
+sensor.ems_lastprofil)."""

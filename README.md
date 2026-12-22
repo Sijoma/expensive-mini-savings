@@ -26,7 +26,8 @@ The name is honest: on a 10 kWh battery with a dynamic tariff the savings are re
 ## How it works
 
 1. **Slots.** One quarter hour each, from now to the end of the known prices: price, PV forecast
-   (85 % mean + 15 % P10, converted DC → AC at 99.5 %), expected consumption (learned hourly profile × 0.95) and a
+   (85 % mean + 15 % P10, converted DC → AC at 99.5 %), expected consumption (learned hourly profile × 0.95; while [away](#away) the mean of the last
+   hours instead) and a
    **spike**: power that flows back and forth within the quarter hour (heat pump starting, cooking,
    clouds, forecast errors).
 2. **Simulation** (`core/simulation.py`). Battery physics with gross flows, measured efficiencies
@@ -171,7 +172,8 @@ in the store are written once.
 | `sensor.ems_ersparnis` | savings measured against the same battery without control, EUR (`total`, can fall) | `kasse` (money saved so far), `im_akku` (value of the `akku_mehr_kwh` the battery holds more than without control), `tage` (finished days), `aktionen` (blocks that ran), `seit` |
 | `sensor.ems_prognose_ersparnis` | what the plan expected to save per calendar day, noted the afternoon before | `tage` (per day), `letzter_tag` |
 | `sensor.ems_protokoll` | last decision | `eintraege` (newest first) |
-| `sensor.ems_lastprofil` | mean consumption, W | `profil` (24 values, learned hourly from the energy meter) |
+| `sensor.ems_lastprofil` | mean consumption, W | `profil` (24 values, learned hourly from the energy meter; set by hand with `ems.lastprofil_setzen`) |
+| `switch.ems_abwesend` | nobody at home (see [Away](#away)) | `rechnet_mit_w` (the load the plan uses while away), `seit` |
 | `number.ems_akku_verschleiss`, `number.ems_netzladeleistung` | wear (ct/kWh), grid charge power (kW) | `fest_in_yaml` |
 
 **How it switches** (Sungrow Modbus entities): hold = self-consumption with the discharge limit at 10 W (PV
@@ -207,6 +209,30 @@ data:
         title: 2 h stoppen
 ```
 
+### Away
+
+The learned profile expects a normal day at home. With nobody there (a weekend away, heating off) it
+overestimates the load several times: the plan holds the battery for an evening that never comes, may even
+charge from the grid, and the PV is exported. Turn on `switch.ems_abwesend` (app: Einstellungen → Lastprofil →
+*Abwesend*) while away: the plan then expects the mean consumption of the last 12 measured hours for every hour
+(at least 100 W; without measured hours the profile's lowest hour), and the profile does not learn, so the
+empty house does not teach it a week of too little consumption. Turning it off plans with the profile again.
+Both are logged (kind `Abwesend`); the state survives a restart. A holiday mode can switch it, e.g.:
+
+```yaml
+- triggers:
+    - trigger: state
+      entity_id: input_boolean.urlaubsmodus
+      to: [ "on", "off" ]
+  actions:
+    - action: "switch.turn_{{ trigger.to_state.state }}"
+      target:
+        entity_id: switch.ems_abwesend
+```
+
+`ems.lastprofil_setzen` with `profil` (24 values in W, index = local hour) replaces the learned profile, e.g.
+with the values from before a holiday out of the history of `sensor.ems_lastprofil`.
+
 **How savings are measured** (`shadow.py`). Next to the real battery the integration keeps a shadow battery:
 the same battery without control. Every quarter hour it compares what the energy cost with either one, from
 the measured load and PV. In quarter hours with a hold or a grid charge the real side is what the meters
@@ -227,7 +253,7 @@ install or configure; it updates with the integration.
 | Ersparnis | measured savings today / week / month, per day against the plan's promise, the blocks that ran |
 | Verlauf | plan against reality per day: planned and executed action, measured SoC, grid import and its cost |
 | Protokoll | decisions with who acted; logbook of mode, target, inverter and approvals (inverter changes without an EMS action shortly before are marked as external, e.g. VPP); state of every entity |
-| Einstellungen | wear and grid charge power, load profile, how the planner calculates, the configuration |
+| Einstellungen | wear and grid charge power, load profile and away, how the planner calculates, the configuration |
 
 The app is TypeScript with [Lit](https://lit.dev) and [ECharts](https://echarts.apache.org) in `frontend/`,
 built into `custom_components/ems/frontend/ems-panel.js` (`npm ci && npm run build`; CI checks that the

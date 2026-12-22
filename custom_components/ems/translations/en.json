@@ -146,6 +146,16 @@
     "entladestopp_beenden": {
       "name": "End discharge stop",
       "description": "Ends a discharge stop now; the plan applies again."
+    },
+    "lastprofil_setzen": {
+      "name": "Set load profile",
+      "description": "Sets the learned load profile to fixed values, e.g. back to the values from before a holiday. It keeps learning afterwards.",
+      "fields": {
+        "profil": {
+          "name": "Profile",
+          "description": "24 values in W, one per hour from midnight (like the attribute profil of sensor.ems_lastprofil)."
+        }
+      }
     }
   }
 }

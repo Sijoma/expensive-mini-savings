@@ -16,3 +16,10 @@ entladung_stoppen:
       selector:
         duration:
 entladestopp_beenden:
+lastprofil_setzen:
+  fields:
+    profil:
+      required: true
+      example: "[500, 300, 300, 300, 300, 400, 900, 1500, 1200, 1000, 1000, 1000, 1000, 900, 900, 900, 900, 1000, 1100, 1000, 900, 800, 700, 600]"
+      selector:
+        object:

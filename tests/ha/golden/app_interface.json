@@ -9,6 +9,7 @@
   },
   "eintrag": "<entry id>",
   "entitaeten": {
+   "abwesend": "switch.ems_abwesend",
    "akku_ladung": "sensor.total_battery_charge",
    "akku_ladung_pv": "sensor.total_battery_charge_from_pv",
    "akku_leistung": "sensor.battery_power",
@@ -2125,6 +2126,15 @@
     "unit_of_measurement": "ct/kWh"
    },
    "state": "18.8"
+  },
+  "switch.ems_abwesend": {
+   "attributes": {
+    "friendly_name": "EMS Abwesend",
+    "icon": "mdi:home-export-outline",
+    "rechnet_mit_w": 350,
+    "seit": null
+   },
+   "state": "off"
   }
  }
 }

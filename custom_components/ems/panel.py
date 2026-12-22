@@ -50,6 +50,7 @@ OWN = {
     "ersparnis_prognose": ("sensor", "ems_prognose_ersparnis"),
     "protokoll": ("sensor", "ems_protokoll"),
     "lastprofil": ("sensor", "ems_lastprofil"),
+    "abwesend": ("switch", "ems_abwesend"),
     "verschleiss": ("number", "ems_akku_verschleiss"),
     "netzladeleistung": ("number", "ems_netzladeleistung"),
     "wp_modus": ("select", "ems_modus_waermepumpe"),

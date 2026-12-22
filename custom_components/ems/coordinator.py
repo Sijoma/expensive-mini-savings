@@ -97,7 +97,7 @@ class EmsCoordinator(DataUpdateCoordinator[Result]):
 
     async def _async_update_data(self) -> Result:
         now = dt_util.now()
-        profile = self.settings.load_profile()
+        profile = self.settings.planned_profile(now)
         prices = await self.price_source.refresh(now)
         pv = self.inputs.attribute(CONF_PV, "forecast")
         slots = build_slots(prices, pv, profile, now)
