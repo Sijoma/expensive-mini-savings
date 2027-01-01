@@ -107,6 +107,29 @@ async def test_automatic_hold_switches_in_order_and_books(hass, ems, inverter, m
     assert float(hass.states.get("sensor.ems_ersparnis").state) == 0
 
 
+async def test_option_keys_of_the_sungrow_modbus_integration(hass, ems, inverter, monkeypatch):
+    """Sungrow Modbus 1.x reports option keys instead of names: recognised, and written as keys."""
+    inverter["init"](
+        mode="self_consumption",
+        forced="stop",
+        mode_options=["self_consumption", "forced", "external_ems", "vpp"],
+        forced_options=["stop", "charge", "discharge"],
+    )
+    with_plan(ems, monkeypatch, [block_now("l", spart=0.6, netz=2.0)])
+    await ems.set_mode(c.AUTOMATIC)
+    await hass.async_block_till_done()
+    assert inverter["calls"][-2:] == [(FORCED, "charge"), (MODE, "forced")]
+    assert ems.state["set_by_ems"] == c.CHARGE
+    assert hass.states.get("sensor.ems_akku_soll").attributes["ist"] == c.CHARGE
+
+    with_plan(ems, monkeypatch, [])
+    inverter["calls"].clear()
+    ems.evaluate()
+    await hass.async_block_till_done()
+    assert inverter["calls"] == [(FORCED, "stop"), (MODE, "self_consumption"), (DISCHARGE, 5900)]
+    assert hass.states.get("sensor.ems_akku_soll").attributes["ist"] == c.NORMAL
+
+
 async def test_hold_runs_without_pv_and_follows_the_morning_pv(hass, ems, inverter, monkeypatch, freezer):
     """Night: hold with Forced mode + Stop (about 40 W less from the grid). PV surplus comes up: after the
     minimum time the same block continues as hold with discharge limit (PV charges), without a new booking."""

@@ -68,16 +68,21 @@ def inverter(hass):
     calls: list[tuple[str, object]] = []
     sim = {"stuck": False}
 
-    def init(mode=c.SELF_CONSUMPTION, forced=c.FORCED_STOP, discharge=5900):
-        hass.states.async_set(MODE, mode)
-        hass.states.async_set(FORCED, forced)
+    def init(
+        mode=c.SELF_CONSUMPTION, forced=c.FORCED_STOP, discharge=5900, mode_options=None, forced_options=None
+    ):
+        hass.states.async_set(MODE, mode, {"options": mode_options} if mode_options else None)
+        hass.states.async_set(FORCED, forced, {"options": forced_options} if forced_options else None)
         hass.states.async_set(DISCHARGE, str(discharge), {"max": 5900})
         hass.states.async_set(POWER, "5000")
 
     async def select(call: ServiceCall) -> None:
         calls.append((call.data["entity_id"], call.data["option"]))
         if not sim["stuck"]:
-            hass.states.async_set(call.data["entity_id"], call.data["option"])
+            old = hass.states.get(call.data["entity_id"])
+            hass.states.async_set(
+                call.data["entity_id"], call.data["option"], old.attributes if old else None
+            )
 
     async def number(call: ServiceCall) -> None:
         calls.append((call.data["entity_id"], call.data["value"]))

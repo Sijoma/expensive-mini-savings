@@ -284,6 +284,9 @@ describe("plain language", () => {
   it("translates inverter states and cleans backend sentences", () => {
     expect(plainState("Self-consumption mode (default)")).toBe("Eigenverbrauch");
     expect(plainState("Etwas Eigenes")).toBe("Etwas Eigenes");
+    expect(plainState("forced")).toBe("Erzwungener Betrieb");
+    expect(plainState("stop")).toBe("Stopp");
+    expect(plainText("Bitte stop drücken")).toBe("Bitte stop drücken");
     expect(plainText("Anders (unavailable / Stop (default)) → Eigenverbrauch")).toBe(
       "Anders (nicht erreichbar / Stopp) → Eigenverbrauch",
     );

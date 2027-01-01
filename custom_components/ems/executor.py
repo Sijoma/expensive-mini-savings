@@ -50,6 +50,7 @@ from .const import (
 )
 from .core.model import Tariff
 from .inputs import Inputs
+from .inverter import option_for
 from .settings import NotChangeable, PlannerSettings
 
 if TYPE_CHECKING:
@@ -664,7 +665,10 @@ class Executor:
         )
 
     async def _select(self, key: str, option: str) -> None:
-        data = {"entity_id": self.conf[key], "option": option}
+        entity_id = self.conf[key]
+        state = self.hass.states.get(entity_id)
+        options = state.attributes.get("options") if state else None
+        data = {"entity_id": entity_id, "option": option_for(option, options)}
         await self.hass.services.async_call("select", "select_option", data, blocking=True)
 
     async def _set(self, entity_id: str, value: float) -> None:

@@ -23,6 +23,7 @@ from .inverter import (  # noqa: F401  (option names are part of control's inter
     HOLD_MAX_W,
     SELF_CONSUMPTION,
     InverterSetting,
+    canonical,
     classify,
 )
 
@@ -347,7 +348,7 @@ def inverter_state(mode: str | None, forced: str | None, discharge_w: float | No
         return STATE[setting]
     g = discharge_w if discharge_w is not None else -1
     shown = int(g) if math.isfinite(g) else g  # an entity may report inf/nan; never fail on the text
-    return f"Anders ({mode} / {forced} / {shown} W)"
+    return f"Anders ({canonical(mode)} / {canonical(forced)} / {shown} W)"
 
 
 # ---- booking ----------------------------------------------------------------------------------

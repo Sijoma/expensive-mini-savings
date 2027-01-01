@@ -16,9 +16,21 @@ const STATES: Record<string, string> = {
   off: "aus",
 };
 
+/** Option keys of the Sungrow Modbus integration (1.x): translated only as whole values, since words like
+ * "stop" or "charge" must never be replaced inside sentences. */
+const OPTION_KEYS: Record<string, string> = {
+  self_consumption: "Eigenverbrauch",
+  forced: "Erzwungener Betrieb",
+  external_ems: "Externe Steuerung",
+  vpp: "Anbieter steuert",
+  stop: "Stopp",
+  charge: "Zwangsladen",
+  discharge: "Zwangsentladen",
+};
+
 export function plainState(state: string | null | undefined): string {
   if (state == null) return "–";
-  return STATES[state] ?? state;
+  return STATES[state] ?? OPTION_KEYS[state] ?? state;
 }
 
 const ESCAPED = Object.keys(STATES)

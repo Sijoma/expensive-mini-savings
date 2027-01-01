@@ -12,8 +12,34 @@ VPP_MODE = "VPP"
 FORCED_STOP = "Stop (default)"
 FORCED_CHARGE = "Forced charge"
 FORCED_DISCHARGE = "Forced discharge"
-"""Option names of the Sungrow Modbus integration
-(select.ems_mode, select.battery_forced_charge_discharge)."""
+"""Option names of select.ems_mode and select.battery_forced_charge_discharge as the Sungrow YAML package
+(mkaiser, until 2026) reports them; the EMS's terms."""
+OPTION_KEYS = {
+    "self_consumption": SELF_CONSUMPTION,
+    "forced": FORCED_MODE,
+    "vpp": VPP_MODE,
+    "stop": FORCED_STOP,
+    "charge": FORCED_CHARGE,
+    "discharge": FORCED_DISCHARGE,
+}
+"""The same options as the UI integration "Sungrow Modbus" (from 1.0) reports them: option keys instead of
+the YAML package's names. The names above stay the EMS's terms (stored states, log); both are understood
+and the executor writes whichever the select offers (option_for)."""
+
+
+def canonical(option: str | None) -> str | None:
+    """An option in the EMS's terms, whichever integration reported it."""
+    return OPTION_KEYS.get(option, option) if option is not None else None
+
+
+def option_for(wanted: str, options: list[str] | None) -> str:
+    """The option of a select that means `wanted` (an EMS term): the name itself if the select offers it,
+    else its key (Sungrow Modbus 1.x); `wanted` if the select offers neither or lists no options."""
+    if not options or wanted in options:
+        return wanted
+    return next((o for o in options if canonical(o) == wanted), wanted)
+
+
 HOLD_MAX_W = 100
 """A discharge limit up to this counts as hold."""
 NO_VALUE = (None, "unknown", "unavailable")
@@ -40,6 +66,7 @@ class InverterSetting(Enum):
 
 
 def classify(mode: str | None, forced: str | None, discharge_w: float | None) -> InverterSetting:
+    mode, forced = canonical(mode), canonical(forced)
     if mode in NO_VALUE or forced in NO_VALUE:
         return InverterSetting.UNREACHABLE
     if mode == VPP_MODE:

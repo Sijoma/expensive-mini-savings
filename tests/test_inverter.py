@@ -7,7 +7,7 @@ from itertools import product
 import pytest
 
 from custom_components.ems import control as c
-from custom_components.ems.inverter import InverterSetting, classify
+from custom_components.ems.inverter import InverterSetting, canonical, classify, option_for
 from custom_components.ems.measurement import action_from
 
 MODES = [c.SELF_CONSUMPTION, c.FORCED_MODE, "VPP", "External EMS mode", None, "unavailable"]
@@ -45,3 +45,43 @@ def test_executor_view_and_measured_code_agree(mode, forced, discharge):
 )
 def test_classify(mode, forced, discharge, setting):
     assert classify(mode, forced, discharge) is setting
+
+
+KEYS = {"self_consumption": c.SELF_CONSUMPTION, "forced": c.FORCED_MODE, "vpp": "VPP"}
+FORCED_KEYS = {"stop": c.FORCED_STOP, "charge": c.FORCED_CHARGE, "discharge": "Forced discharge"}
+
+
+@pytest.mark.parametrize(("mode", "forced", "discharge"), list(product(KEYS, FORCED_KEYS, DISCHARGE)))
+def test_option_keys_classify_like_the_names(mode, forced, discharge):
+    """Sungrow Modbus 1.x (option keys) and the YAML package (names) mean the same setting."""
+    assert classify(mode, forced, discharge) == classify(KEYS[mode], FORCED_KEYS[forced], discharge)
+    assert action_from(mode, forced, discharge) == action_from(KEYS[mode], FORCED_KEYS[forced], discharge)
+
+
+def test_canonical_keeps_unknown_values():
+    assert canonical("forced") == c.FORCED_MODE
+    assert canonical(c.FORCED_MODE) == c.FORCED_MODE
+    assert canonical("external_ems") == "external_ems"
+    assert canonical(None) is None
+
+
+def test_foreign_text_shows_the_ems_terms():
+    assert (
+        c.inverter_state("external_ems", "discharge", 5900)
+        == "Anders (external_ems / Forced discharge / 5900 W)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("wanted", "options", "written"),
+    [
+        (c.FORCED_MODE, ["self_consumption", "forced", "external_ems", "vpp"], "forced"),
+        (c.FORCED_STOP, ["stop", "charge", "discharge"], "stop"),
+        (c.FORCED_MODE, [c.SELF_CONSUMPTION, c.FORCED_MODE], c.FORCED_MODE),
+        (c.FORCED_MODE, None, c.FORCED_MODE),
+        (c.FORCED_MODE, [], c.FORCED_MODE),
+        (c.FORCED_MODE, ["something else"], c.FORCED_MODE),
+    ],
+)
+def test_option_for_writes_what_the_select_offers(wanted, options, written):
+    assert option_for(wanted, options) == written
