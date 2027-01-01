@@ -75,6 +75,8 @@ backtest/                     not part of the integration
   export.py                   fetch raw history from HA and aggregate per quarter hour
   fetch.py                    fetch the integration's recordings
   run.py                      backtest: replan every 15 min, execute against measurements
+  variants.py                 load forecast variants and wear values compared in the backtest
+  ledger.py                   replay the savings ledger from measurements, split by action
 examples/inputs.yaml          template sensors for prices and load profile
 frontend/                     the app (TypeScript, Lit, ECharts) → custom_components/ems/frontend/
 tests/                        pytest + hypothesis; tests/ha runs in a test Home Assistant

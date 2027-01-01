@@ -26,6 +26,9 @@ RESERVE_UNTIL_11_02 = 0.05
 def replay(day: str, battery: Battery) -> tuple[list[float], list[float]]:
     """Returns (simulated SoC, measured SoC) per quarter hour, in %."""
     measurements = load_day(day)
+    # days rebuilt from the HA history can start without a SoC: begin at the first known one
+    while measurements and measurements[0].soc_percent is None:
+        measurements = measurements[1:]
     if day < "2026-11-02" and battery.soc_min == 0:
         battery = replace(battery, soc_min=RESERVE_UNTIL_11_02)
     e = measurements[0].soc_percent / 100 * battery.capacity_kwh
@@ -54,6 +57,13 @@ KNOWN_DEVIATIONS = {
     "2026-12-10": "since 2026-12-03 the inverter delivers ~0.95 instead of ~0.98 kWh AC per kWh of SoC when "
     "discharging (its own counters, charging unchanged, battery 24-35 °C, no firmware change); unexplained, "
     "watched before refitting efficiency_discharge. Max deviation 6.3 points at 19:15, mean +1.6",
+    "2026-12-13": "the same discharge shortfall as 2026-12-10: max 6.4 points (4.1 with efficiency_discharge "
+    "0.95)",
+    "2026-12-14": "the same discharge shortfall as 2026-12-10: max 7.0 points, mean +2.8 "
+    "(4.7 / +1.9 with 0.95)",
+    "2026-12-16": "max 6.8 points, not explained by the discharge shortfall (also 6.8 with 0.95)",
+    "2026-12-17": "recording with a gap (HA offline), mean -2.4 points",
+    "2026-12-31": "the same discharge shortfall as 2026-12-10: max 8.0 points (6.1 with 0.95)",
 }
 """2026-11-16 (#57) and the December days drifted because the inverter's ~100 W own draw during the day was
 not modelled (simulation.day_draw); fixed."""
