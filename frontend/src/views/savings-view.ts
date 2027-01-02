@@ -1,4 +1,4 @@
-import { LitElement, html, nothing } from "lit";
+import { LitElement, html, nothing, type PropertyValues } from "lit";
 import { property, state } from "lit/decorators.js";
 import { define, type ChartOption } from "../chart";
 import { day, eur, num, time, toMs } from "../format";
@@ -82,6 +82,8 @@ export class EmsSavingsView extends LitElement {
   @state() private periods: Record<string, number | null> = {};
   @state() private chart?: ChartOption;
   @state() private loaded = false;
+  @property({ type: Boolean }) dark = false;
+  private chartData?: { days: string[]; measured: (number | null)[]; promised: (number | null)[] };
 
   private timer?: number;
 
@@ -115,8 +117,18 @@ export class EmsSavingsView extends LitElement {
     for (const p of promises) if (p.tag) byDay.set(p.tag, p.wert);
     const promised = daily.days.map((d) => byDay.get(d) ?? null);
     const any = [...daily.values[measured], ...promised].some((v) => v != null);
-    this.chart = any ? savingsOption(daily.days, daily.values[measured], promised) : undefined;
+    this.chartData = any ? { days: daily.days, measured: daily.values[measured], promised } : undefined;
+    this.buildChart();
     this.loaded = true;
+  }
+
+  private buildChart(): void {
+    const d = this.chartData;
+    this.chart = d ? savingsOption(d.days, d.measured, d.promised) : undefined;
+  }
+
+  protected willUpdate(changed: PropertyValues): void {
+    if (changed.has("dark") && changed.get("dark") !== undefined) this.buildChart();
   }
 
   render() {
@@ -139,85 +151,87 @@ export class EmsSavingsView extends LitElement {
     const inBattery = Number(savings?.attributes.im_akku) || 0;
     const moreKwh = Number(savings?.attributes.akku_mehr_kwh) || 0;
     const p = this.periods;
+    const period = (v: number | null | undefined) => (v == null ? "–" : eur(v));
     return html`<style>
-        .hero {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: baseline;
-          gap: 4px 16px;
+        .day-chart {
+          margin-top: 6px;
         }
-        .hero .big {
-          font-size: 3rem;
+        .chart-title {
+          margin: 0 0 2px;
+          font-size: 0.92rem;
+          font-weight: 700;
+        }
+        td.neg {
+          color: var(--ems-ink-muted);
+        }
+        .when {
+          white-space: nowrap;
           font-weight: 600;
-          letter-spacing: -0.02em;
-          line-height: 1.1;
-          color: ${COLORS.measured};
-          font-variant-numeric: tabular-nums;
         }
-        .hero .what {
-          font-size: 1.1rem;
-        }
-        .facts {
+        .what-cell {
           display: flex;
           flex-wrap: wrap;
-          gap: 6px 24px;
-          margin: 14px 0 0;
-          padding: 0;
-          list-style: none;
-          color: var(--secondary-text-color);
-          font-variant-numeric: tabular-nums;
-        }
-        .facts b {
-          color: var(--primary-text-color);
-        }
-        .compare {
-          font-size: 1.1rem;
-          line-height: 1.5;
-          margin: 0 0 12px;
-          max-width: 70ch;
-        }
-        .ratio {
-          position: relative;
-          height: 12px;
-          border-radius: 6px;
-          background: color-mix(in srgb, var(--primary-text-color) 10%, transparent);
-          max-width: 480px;
-        }
-        .ratio .fill {
-          position: absolute;
-          inset: 0 auto 0 0;
-          border-radius: 6px;
-          background: ${COLORS.measured};
-        }
-        .legend {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 4px 14px;
-          margin: 4px 0 0;
-          padding: 0;
-          list-style: none;
-        }
-        .legend li {
-          display: inline-flex;
-          align-items: center;
           gap: 6px;
+          align-items: center;
         }
-        .legend i {
-          width: 10px;
-          height: 10px;
-          border-radius: 3px;
+        /* Phones: each booking becomes a two-line ledger row (when + amount, then action + quantity) */
+        @media (max-width: 600px) {
+          .booked thead {
+            display: none;
+          }
+          .booked tr {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            gap: 6px 12px;
+            padding: 10px 0;
+            border-bottom: 1px solid var(--ems-rule);
+          }
+          .booked td {
+            padding: 0;
+            border: none;
+          }
+          .booked td.when {
+            grid-column: 1;
+            grid-row: 1;
+          }
+          .booked td.amount {
+            grid-column: 2;
+            grid-row: 1;
+            font-weight: 700;
+          }
+          .booked td.kwh {
+            grid-column: 2;
+            grid-row: 2;
+            color: var(--ems-ink-muted);
+          }
         }
       </style>
       <div class="grid">
         <section class="card wide" aria-labelledby="sav-title">
-          <h2 id="sav-title"><ha-icon icon="mdi:piggy-bank"></ha-icon>Gespart</h2>
-          <div class="hero">
-            <span class="big">${eur(total)}</span>
-            <span class="what">
-              seit ${since ? day(since) : "Start"} · ${days} ${days === 1 ? "Tag" : "Tage"} · Ø ${eur(total / days)} pro Tag
-            </span>
+          <div class="sheet-head">
+            <h2 id="sav-title"><ha-icon icon="mdi:piggy-bank"></ha-icon>Gespart</h2>
+            <span class="muted small num-tab">${days} ${days === 1 ? "Tag" : "Tage"} gezählt</span>
           </div>
-          <p class="muted small" style="margin:6px 0 0">
+          <div class="ledger">
+            <div class="ledger-cell highlight" style="--hl:var(--ems-earned)">
+              <p class="ledger-label">Seit ${since ? day(since) : "Start"}</p>
+              <div class="ledger-big lead earned">${eur(total)}</div>
+              <p class="ledger-note">Ø <b>${eur(total / days)}</b> pro Tag</p>
+            </div>
+            <div class="ledger-cell">
+              <p class="ledger-label">Heute</p>
+              <div class="ledger-big">${period(p.today)}</div>
+            </div>
+            <div class="ledger-cell">
+              <p class="ledger-label">Diese Woche</p>
+              <div class="ledger-big">${period(p.week)}</div>
+            </div>
+            <div class="ledger-cell">
+              <p class="ledger-label">Dieser Monat</p>
+              <div class="ledger-big">${period(p.month)}</div>
+            </div>
+          </div>
+          <p class="muted small" style="margin:0;max-width:78ch">
             Gemessen, Viertelstunde für Viertelstunde, gegen denselben Akku ohne Steuerung. Nach Verlusten und
             Verschleiß; kann auch negativ sein.
             ${Math.abs(moreKwh) >= 0.1
@@ -226,17 +240,12 @@ export class EmsSavingsView extends LitElement {
                   Teil schwankt, bis die Energie verbraucht ist.`
               : nothing}
           </p>
-          <ul class="facts small">
-            <li>heute <b>${p.today == null ? "–" : eur(p.today)}</b></li>
-            <li>diese Woche <b>${p.week == null ? "–" : eur(p.week)}</b></li>
-            <li>dieser Monat <b>${p.month == null ? "–" : eur(p.month)}</b></li>
-          </ul>
         </section>
 
         <section class="card wide" aria-labelledby="promise-title">
           <h2 id="promise-title"><ha-icon icon="mdi:scale-balance"></ha-icon>Hält der Plan, was er verspricht?</h2>
           ${check
-            ? html`<p class="compare">
+            ? html`<p class="lead-text">
                   ${check.days === 1
                     ? html`Am ${day(check.from)}`
                     : html`An ${check.days} Tagen (${day(check.from)} bis ${day(check.to)})`}
@@ -246,50 +255,74 @@ export class EmsSavingsView extends LitElement {
                     : html`, also <b>${eur(Math.abs(check.measured - check.promised))}</b>
                         ${check.measured >= check.promised ? "mehr" : "weniger"} als versprochen`}.
                 </p>
-                ${check.ratio != null
-                  ? html`<div
-                      class="ratio"
-                      role="img"
-                      aria-label="${Math.round(check.ratio * 100)} Prozent des Versprochenen"
-                    >
-                      <div class="fill" style="width:${Math.min(100, check.ratio * 100)}%"></div>
-                    </div>`
-                  : html`<p class="muted small">
-                      Kein Prozentwert: An mindestens einem Tag hat der Plan nichts oder einen Verlust versprochen,
-                      oder die Summe ist zu klein, als dass ein Anteil etwas aussagt.
-                    </p>`}
-                <p class="muted small">
-                  Liegt das über Wochen nahe 100 %, rechnet der Planer realistisch. Deutlich darunter heißt: Er ist zu
-                  optimistisch (z. B. Verbrauch oder PV anders als erwartet, oder Aktionen wurden abgelehnt).
-                </p>`
-            : html`<p class="compare">
+                <div class="ledger">
+                  <div class="ledger-cell">
+                    <p class="ledger-label">Versprochen</p>
+                    <div class="ledger-big">${eur(check.promised)}</div>
+                    <p class="ledger-note">am Nachmittag davor</p>
+                  </div>
+                  <div class="ledger-cell highlight" style="--hl:var(--ems-earned)">
+                    <p class="ledger-label">Gemessen</p>
+                    <div class="ledger-big earned">${eur(check.measured)}</div>
+                    <p class="ledger-note">gegen den Akku ohne Steuerung</p>
+                  </div>
+                  ${check.ratio != null
+                    ? html`<div class="ledger-cell">
+                        <p class="ledger-label">Eingehalten</p>
+                        <div class="ledger-big">${Math.round(check.ratio * 100)}<small>%</small></div>
+                        <div
+                          class="meter"
+                          role="img"
+                          aria-label="${Math.round(check.ratio * 100)} Prozent des Versprochenen"
+                        >
+                          <div class="fill" style="width:${Math.min(100, check.ratio * 100)}%"></div>
+                        </div>
+                      </div>`
+                    : html`<div class="ledger-cell">
+                        <p class="ledger-label">Unterschied</p>
+                        <div class="ledger-big">${eur(check.measured - check.promised)}</div>
+                        <p class="ledger-note">
+                          Kein Prozentwert: An mindestens einem Tag hat der Plan nichts oder einen Verlust versprochen,
+                          oder die Summe ist zu klein, als dass ein Anteil etwas aussagt.
+                        </p>
+                      </div>`}
+                </div>`
+            : html`<p class="lead-text">
                 Der Vergleich beginnt mit dem ersten Tag, der vorbei ist und für den es beides gibt: die Prognose
                 vom Nachmittag davor und die Messung.
               </p>`}
-        </section>
-
-        <section class="card wide" aria-labelledby="day-title">
-          <h2 id="day-title"><ha-icon icon="mdi:chart-bar"></ha-icon>Pro Tag</h2>
-          ${this.chart
-            ? html`<ems-chart
-                  .option=${this.chart}
-                  .height=${240}
-                  .label=${"Ersparnis pro Tag in Euro: gemessen und vom Plan versprochen."}
-                ></ems-chart>
-                <ul class="legend small muted" aria-label="Legende">
-                  <li><i style="background:${COLORS.measured}"></i>Gemessen</li>
-                  <li><i style="background:${COLORS.forecast}"></i>Vom Plan versprochen (am Nachmittag davor)</li>
-                </ul>`
-            : html`<p class="muted">
-                ${this.loaded ? "Noch keine Tageswerte. Sie erscheinen nach dem ersten gemessenen Tag." : "Lädt …"}
-              </p>`}
+          <div class="day-chart">
+            <p class="chart-title" id="day-title">Pro Tag</p>
+            ${this.chart
+              ? html`<ems-chart
+                    .option=${this.chart}
+                    .height=${240}
+                    .dark=${this.dark}
+                    .label=${"Ersparnis pro Tag in Euro: gemessen und vom Plan versprochen."}
+                  ></ems-chart>
+                  <ul class="legend-groups" aria-label="Legende">
+                    <li><i class="sw" style="background:${COLORS.measured}"></i>Gemessen</li>
+                    <li>
+                      <i class="sw" style="background:${COLORS.forecast}"></i>Vom Plan versprochen (am Nachmittag davor)
+                    </li>
+                  </ul>`
+              : html`<p class="muted" style="margin:4px 0 0">
+                  ${this.loaded ? "Noch keine Tageswerte. Sie erscheinen nach dem ersten gemessenen Tag." : "Lädt …"}
+                </p>`}
+          </div>
+          ${check
+            ? html`<p class="muted small" style="margin:12px 0 0;max-width:78ch">
+                Liegt das über Wochen nahe 100 %, rechnet der Planer realistisch. Deutlich darunter heißt: Er ist zu
+                optimistisch (z. B. Verbrauch oder PV anders als erwartet, oder Aktionen wurden abgelehnt).
+              </p>`
+            : nothing}
         </section>
 
         <section class="card wide" aria-labelledby="booked-title">
           <h2 id="booked-title"><ha-icon icon="mdi:receipt-text-check"></ha-icon>Ausgeführte Aktionen</h2>
           ${booked.length
             ? html`<div class="scroll">
-                <table>
+                <table class="booked">
                   <thead>
                     <tr>
                       <th>Wann</th>
@@ -304,21 +337,23 @@ export class EmsSavingsView extends LitElement {
                       const start = toMs(b.start);
                       const end = toMs(b.ende);
                       return html`<tr>
-                        <td style="white-space:nowrap">
+                        <td class="when">
                           ${start
                             ? new Date(start).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })
                             : ""}
                           ${b.was === "k" ? "" : html`${start ? time(start) : ""}–${end ? time(end) : ""}`}
                         </td>
                         <td>
-                          ${b.was === "k"
-                            ? html`<span class="pill">Korrektur</span>`
-                            : html`<span class="pill" style=${pillColor(b.was)}>${a.name}</span>${b.von_hand
-                                  ? html` <span class="muted small">von Hand</span>`
-                                  : nothing}`}
+                          <span class="what-cell">
+                            ${b.was === "k"
+                              ? html`<span class="origin-tag">Korrektur</span>`
+                              : html`<span class="pill" style=${pillColor(b.was)}>${a.name}</span>${b.von_hand
+                                    ? html`<span class="origin-tag manual">von Hand</span>`
+                                    : nothing}`}
+                          </span>
                         </td>
-                        <td class="num">${b.was === "k" ? "" : `${num(b.kwh, 1)} kWh`}</td>
-                        <td class="num">${eur(b.betrag)}</td>
+                        <td class="num kwh">${b.was === "k" ? "" : `${num(b.kwh, 1)} kWh`}</td>
+                        <td class="num amount ${b.betrag < 0 ? "neg" : ""}">${eur(b.betrag)}</td>
                       </tr>`;
                     })}
                   </tbody>
@@ -327,7 +362,7 @@ export class EmsSavingsView extends LitElement {
             : html`<p class="muted">Noch keine ausgeführte Aktion.</p>`}
           <details>
             <summary>So wird gerechnet</summary>
-            <ul class="small" style="line-height:1.5">
+            <ul class="facts small">
               <li>
                 Neben dem echten Akku läuft ein gedachter mit: derselbe Akku, aber ohne Steuerung. Jede Viertelstunde
                 wird verglichen, was der Strom mit dem einen und mit dem anderen gekostet hat.

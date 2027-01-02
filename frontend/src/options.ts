@@ -31,7 +31,7 @@ export function midnights(from: number, to: number): number[] {
 const dayLines = (from: number, to: number) =>
   midnights(from, to).map((t) => ({
     xAxis: t,
-    lineStyle: { color: "rgba(128,128,128,0.45)", type: "solid", width: 1 },
+    lineStyle: { color: "rgba(128,128,128,0.42)", type: "solid", width: 1 },
     label: { show: false },
   }));
 
@@ -45,12 +45,12 @@ export function tick(ms: number): string {
 }
 
 const PRICE_STOPS: [number, [number, number, number]][] = [
-  [0, [46, 157, 74]], // cheap: green
-  [0.5, [242, 183, 5]], // middle: amber
-  [1, [217, 68, 47]], // expensive: red
+  [0, [40, 132, 86]], // cheap: mineral sage
+  [0.5, [214, 148, 22]], // middle: ochre amber
+  [1, [200, 70, 50]], // expensive: brick terracotta
 ];
 
-/** Color of a price between the cheapest and the most expensive one in view (green → amber → red). */
+/** Color of a price between the cheapest and the most expensive one in view (sage → ochre → terracotta). */
 export function priceColor(price: number, min: number, max: number): string {
   const t = max > min ? Math.min(1, Math.max(0, (price - min) / (max - min))) : 0.5;
   const upper = PRICE_STOPS.findIndex(([stop]) => t <= stop);
@@ -79,13 +79,16 @@ export function priceLevel(price: number, min: number, max: number): "günstig" 
   return t < 1 / 3 ? "günstig" : t < 2 / 3 ? "mittel" : "teuer";
 }
 
-/** The main chart: price by level / planned actions as strips (battery, heat pump) / SoC with and without plan /
- * PV, load and heat pump boost. */
+/** The main 36-hour schedule chart:
+ * 1. 15-minute prices overlaid with the `Wert einer kWh im Akku` threshold line (when inside the visible price range)
+ * 2. Parallel battery and heat-pump action ribbons (with diagonal hatch pattern on manual holds)
+ * 3. Planned vs without-plan battery reserve (%)
+ * 4. PV forecast, household load, and heat-pump PV-Boost windows. */
 export function planOption(
   slots: SlotRow[],
   now: number,
-  accent = "#03a9f4",
-  ink = "#212121",
+  accent = "#165a4c",
+  ink = "#16221e",
   compact = false,
   manual: [number, number][] = [],
 ): ChartOption {
@@ -103,36 +106,49 @@ export function planOption(
   const axisMin = priceAxisMin(prices);
   const min = Math.min(...prices);
   const max = Math.max(...prices);
-  // same left edge for all parts, so the quarter hours line up; room for the strip labels
-  const left = compact ? 44 : 96;
-  const right = 16;
-  const grids = [
-    { top: 40, height: 210, left, right },
-    { top: 262, height: 58, left, right },
-    { top: 362, height: 110, left, right },
-    { top: 524, height: 110, left, right },
-  ];
+  const values = slots.map((s) => s[8]);
+  // Show the battery-value threshold line right across the price bars whenever it sits inside the price scale
+  const showValueLine = values.some((v) => Number.isFinite(v) && v >= axisMin && v <= max + 5);
+
+  const left = compact ? 44 : 92;
+  const right = 14;
+  const grids = compact
+    ? [
+        { top: 28, height: 142, left, right },
+        { top: 182, height: 48, left, right },
+        { top: 262, height: 86, left, right },
+        { top: 380, height: 74, left, right },
+      ]
+    : [
+        { top: 30, height: 168, left, right },
+        { top: 210, height: 52, left, right },
+        { top: 294, height: 96, left, right },
+        { top: 422, height: 82, left, right },
+      ];
+
   const x = (i: number, show: boolean) => ({
     type: "time",
     gridIndex: i,
     min: first,
     max: last,
     ...axisStyle(),
-    axisLabel: { show, hideOverlap: true, fontSize: 13, formatter: (v: number) => tick(v) },
+    axisLabel: { show, hideOverlap: true, fontSize: 12, formatter: (v: number) => tick(v) },
     splitLine: { show: false },
     axisPointer: { show: true, label: { show: false } },
   });
+
   const y = (i: number, name: string, extra: Record<string, unknown>) => ({
     type: "value",
     gridIndex: i,
     name,
     nameLocation: "end",
-    nameGap: 12,
-    nameTextStyle: { align: "left", padding: [0, 0, 0, -left + 4], fontSize: 14, fontWeight: 600 },
+    nameGap: 10,
+    nameTextStyle: { align: "left", padding: [0, 0, 0, -left + 4], fontSize: 12.5, fontWeight: 700, color: ink },
     ...axisStyle(),
-    axisLabel: { fontSize: 13 },
+    axisLabel: { fontSize: 12 },
     ...extra,
   });
+
   const nowLine = {
     silent: true,
     symbol: "none",
@@ -141,31 +157,151 @@ export function planOption(
       ...dayLines(first, last),
     ],
   };
+
   const byStart = new Map(slots.map((s) => [s[0], s]));
   const dot = (color: string) =>
-    `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:${color}"></span>`;
+    `<span style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${color}"></span>`;
+
+  const series: Record<string, unknown>[] = [
+    {
+      name: "Preis",
+      type: "bar",
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      barWidth: "84%",
+      data: slots.map((s) => ({
+        value: [s[0] + QUARTER_MS / 2, s[1]],
+        itemStyle: { color: priceColor(s[1], min, max), borderRadius: [2, 2, 0, 0] },
+      })),
+      markLine: nowLine,
+      markArea: {
+        silent: true,
+        itemStyle: { color: ACTIONS.h.color, opacity: 0.12 },
+        label: {
+          show: true,
+          position: "insideTopLeft",
+          offset: [8, 4],
+          color: ink,
+          fontSize: 11.5,
+          fontWeight: 600,
+          formatter: "von Hand gestoppt",
+        },
+        data: manual.map(([from, to]) => [{ xAxis: from }, { xAxis: to }]),
+      },
+    },
+  ];
+
+  if (showValueLine) {
+    series.push({
+      name: "Wert einer kWh im Akku",
+      type: "line",
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      step: "end",
+      symbol: "none",
+      clip: true,
+      z: 4,
+      lineStyle: { width: 2.2, type: "dashed", color: COLORS.value },
+      itemStyle: { color: COLORS.value },
+      data: slots.map((s) => [s[0] + QUARTER_MS / 2, s[8]]),
+    });
+  }
+
+  series.push(
+    stripSeries(
+      1,
+      slots.flatMap((s) => [
+        [s[0], 1, s[5], s[5] === "h" && byHand(s[0]) ? 1 : 0],
+        [s[0], 0, s[6] === "pv" ? "pv" : "-", 0],
+      ]),
+    ),
+    {
+      name: "Akku mit Plan",
+      type: "line",
+      xAxisIndex: 2,
+      yAxisIndex: 2,
+      symbol: "none",
+      lineStyle: { width: 2.8, color: COLORS.soc },
+      itemStyle: { color: COLORS.soc },
+      areaStyle: { color: COLORS.soc, opacity: 0.16 },
+      data: slots.map((s) => [s[0] + QUARTER_MS, s[4]]),
+      markLine: { ...nowLine, data: nowLine.data.slice(0, 1) },
+    },
+    {
+      name: "Akku ohne Plan",
+      type: "line",
+      xAxisIndex: 2,
+      yAxisIndex: 2,
+      symbol: "none",
+      lineStyle: { width: 1.8, type: "dashed", color: COLORS.socWithout },
+      itemStyle: { color: COLORS.socWithout },
+      data: slots.map((s) => [s[0] + QUARTER_MS, s[9]]),
+    },
+    {
+      name: "PV",
+      type: "line",
+      xAxisIndex: 3,
+      yAxisIndex: 3,
+      symbol: "none",
+      smooth: 0.25,
+      lineStyle: { width: 2, color: COLORS.pv },
+      itemStyle: { color: COLORS.pv },
+      areaStyle: { color: COLORS.pv, opacity: 0.26 },
+      data: slots.map((s) => [s[0] + QUARTER_MS / 2, s[2]]),
+      markLine: { ...nowLine, data: nowLine.data.slice(0, 1) },
+      markArea: {
+        silent: true,
+        itemStyle: { color: COLORS.boost, opacity: 0.18 },
+        label: {
+          show: !compact,
+          position: "insideTop",
+          formatter: "PV-Boost",
+          color: ink,
+          fontSize: 12,
+          fontWeight: 700,
+          textBorderWidth: 0,
+        },
+        data: boost.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
+      },
+    },
+    {
+      name: "Verbrauch",
+      type: "line",
+      xAxisIndex: 3,
+      yAxisIndex: 3,
+      step: "start",
+      symbol: "none",
+      lineStyle: { width: 1.8, color: COLORS.load },
+      itemStyle: { color: COLORS.load },
+      data: slots.map((s) => [s[0], s[3]]),
+    },
+  );
 
   return {
     grid: grids,
     xAxis: [x(0, false), x(1, false), x(2, false), x(3, true)],
     yAxis: [
-      y(0, "Strompreis in ct/kWh", { splitNumber: 4, min: axisMin, scale: true }),
+      y(0, "Strompreis & Akkuwert (ct/kWh)", {
+        splitNumber: 3,
+        min: axisMin,
+        scale: true,
+        axisLabel: { fontSize: 12, hideOverlap: true, showMinLabel: false },
+      }),
       {
         type: "category",
         gridIndex: 1,
-        data: compact ? ["Wärme-\npumpe", "Akku"] : ["Wärmepumpe", "Akku"],
+        data: compact ? ["WP", "Akku"] : ["Wärmepumpe", "Akku"],
         axisTick: { show: false },
         axisLine: { show: false },
-        axisLabel: { fontSize: 13, color: ink },
+        axisLabel: { fontSize: 12, fontWeight: 600, color: ink },
       },
-      y(2, "Akku in %", { min: 0, max: 100, interval: 50 }),
-      y(3, "PV und Verbrauch in kW", { min: 0, splitNumber: 2 }),
+      y(2, "Akku-Reserve (%)", { min: 0, max: 100, interval: 50 }),
+      y(3, "PV & Hausverbrauch (kW)", { min: 0, splitNumber: 2 }),
     ],
     axisPointer: { link: [{ xAxisIndex: "all" }] },
     dataZoom: [{ type: "inside", xAxisIndex: [0, 1, 2, 3], minValueSpan: 3 * 3600_000 }],
     tooltip: {
       trigger: "axis",
-      textStyle: { fontSize: 14 },
       formatter: (params: { axisValue: number }[]) => {
         const t = params[0]?.axisValue;
         if (t == null) return "";
@@ -183,105 +319,19 @@ export function planOption(
         );
       },
     },
-    series: [
-      {
-        name: "Preis",
-        type: "bar",
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        barWidth: "82%",
-        data: slots.map((s) => ({
-          value: [s[0] + QUARTER_MS / 2, s[1]],
-          itemStyle: { color: priceColor(s[1], min, max), borderRadius: [2, 2, 0, 0] },
-        })),
-        markLine: nowLine,
-        // the time discharging is stopped by hand, named at the top of the chart
-        markArea: {
-          silent: true,
-          itemStyle: { color: ACTIONS.h.color, opacity: 0.1 },
-          label: { show: true, position: "insideTopLeft", color: ink, fontSize: 12, formatter: "von Hand gestoppt" },
-          data: manual.map(([from, to]) => [{ xAxis: from }, { xAxis: to }]),
-        },
-      },
-      stripSeries(
-        1,
-        slots.flatMap((s) => [
-          [s[0], 1, s[5]],
-          [s[0], 0, s[6] === "pv" ? "pv" : "-"],
-        ]),
-      ),
-      {
-        name: "Akku mit Plan",
-        type: "line",
-        xAxisIndex: 2,
-        yAxisIndex: 2,
-        symbol: "none",
-        lineStyle: { width: 3, color: COLORS.soc },
-        itemStyle: { color: COLORS.soc },
-        areaStyle: { color: COLORS.soc, opacity: 0.18 },
-        data: slots.map((s) => [s[0] + QUARTER_MS, s[4]]),
-        markLine: { ...nowLine, data: nowLine.data.slice(0, 1) },
-      },
-      {
-        name: "Akku ohne Plan",
-        type: "line",
-        xAxisIndex: 2,
-        yAxisIndex: 2,
-        symbol: "none",
-        lineStyle: { width: 2, type: "dashed", color: COLORS.socWithout },
-        itemStyle: { color: COLORS.socWithout },
-        data: slots.map((s) => [s[0] + QUARTER_MS, s[9]]),
-      },
-      {
-        name: "PV",
-        type: "line",
-        xAxisIndex: 3,
-        yAxisIndex: 3,
-        symbol: "none",
-        smooth: 0.3,
-        lineStyle: { width: 2, color: COLORS.pv },
-        itemStyle: { color: COLORS.pv },
-        areaStyle: { color: COLORS.pv, opacity: 0.3 },
-        data: slots.map((s) => [s[0] + QUARTER_MS / 2, s[2]]),
-        markLine: { ...nowLine, data: nowLine.data.slice(0, 1) },
-        markArea: {
-          silent: true,
-          itemStyle: { color: COLORS.boost, opacity: 0.2 },
-          label: {
-            show: !compact,
-            position: "insideTop",
-            formatter: "PV-Boost",
-            color: ink,
-            fontSize: 13,
-            fontWeight: 600,
-            textBorderWidth: 0,
-          },
-          data: boost.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
-        },
-      },
-      {
-        name: "Verbrauch",
-        type: "line",
-        xAxisIndex: 3,
-        yAxisIndex: 3,
-        step: "start",
-        symbol: "none",
-        lineStyle: { width: 2, color: COLORS.load },
-        itemStyle: { color: COLORS.load },
-        data: slots.map((s) => [s[0], s[3]]),
-      },
-    ],
+    series,
   };
 }
 
 /** Color of a strip cell: battery codes, and "pv" / "-" for the heat pump row. */
 export function stripColor(code: string): string {
   if (code === "pv") return COLORS.boost;
-  if (code === "-") return "rgba(141,148,153,0.28)";
+  if (code === "-") return "rgba(141,148,153,0.24)";
   return (ACTIONS[code] ?? ACTIONS.n).color;
 }
 
-/** One colored cell per quarter hour and row: data rows are [start ms, row index, code]. */
+/** One colored cell per quarter hour and row: data rows are [start ms, row index, code, hatched?].
+ * Hatched cells (manual holds) render crisp diagonal stripes inside the block so state is never color-alone. */
 function stripSeries(axis: number, data: unknown[]) {
   return {
     name: "Aktion",
@@ -294,13 +344,34 @@ function stripSeries(axis: number, data: unknown[]) {
       const start = api.value(0);
       const row = api.value(1);
       const code = String(api.value(2));
+      const hatched = Number(api.value(3)) === 1;
       const [x0, y] = api.coord([start, row]);
       const [x1] = api.coord([start + QUARTER_MS, row]);
       const h = api.size([0, 1])[1] * 0.72;
-      return {
+      const w = Math.max(x1 - x0 - 0.6, 1);
+      const top = y - h / 2;
+      const baseRect = {
         type: "rect",
-        shape: { x: x0, y: y - h / 2, width: Math.max(x1 - x0 - 0.6, 1), height: h, r: 1.5 },
+        shape: { x: x0, y: top, width: w, height: h, r: 1.5 },
         style: { fill: stripColor(code) },
+      };
+      if (!hatched || w < 3) return baseRect;
+      const children: Record<string, unknown>[] = [baseRect];
+      for (let offset = -h; offset < w; offset += 6) {
+        children.push({
+          type: "line",
+          shape: {
+            x1: x0 + Math.max(0, offset),
+            y1: top + Math.max(0, -offset),
+            x2: x0 + Math.min(w, offset + h),
+            y2: top + Math.min(h, w - offset),
+          },
+          style: { stroke: "rgba(255,255,255,0.55)", lineWidth: 1.4 },
+        });
+      }
+      return {
+        type: "group",
+        children,
       };
     },
   };
@@ -310,8 +381,14 @@ const ROW_PLAN = 1;
 const ROW_DONE = 0;
 
 /** Plan against reality: measured SoC (and planned, if recorded), planned and executed action, price. */
-export function historyOption(rows: HistoryRow[]): ChartOption {
+/** Measured codes an outside party caused (not the EMS, not the household in the app). */
+const OUTSIDE = new Set(["a", "v"]);
+
+/** Plan against reality. `manual`: [from, to) ms windows of manual stops (from the savings ledger), drawn
+ * hatched in the "Ausgeführt" lane so a stop by hand never looks like an EMS hold. */
+export function historyOption(rows: HistoryRow[], manual: [number, number][] = []): ChartOption {
   if (!rows.length) return {};
+  const byHand = (t: number) => manual.some(([a, b]) => t >= a && t < b);
   const first = rows[0].start;
   const last = rows[rows.length - 1].start + QUARTER_MS;
   const prices = rows.map((r) => r.preis_ct).filter((p): p is number => p != null);
@@ -333,8 +410,8 @@ export function historyOption(rows: HistoryRow[]): ChartOption {
   });
   const strip: unknown[] = [];
   for (const r of rows) {
-    if (r.plan_aktion) strip.push([r.start, ROW_PLAN, r.plan_aktion]);
-    if (r.aktion) strip.push([r.start, ROW_DONE, r.aktion]);
+    if (r.plan_aktion) strip.push([r.start, ROW_PLAN, r.plan_aktion, 0]);
+    if (r.aktion) strip.push([r.start, ROW_DONE, r.aktion, r.aktion === "h" && byHand(r.start) ? 1 : 0]);
   }
   const byStart = new Map(rows.map((r) => [r.start, r]));
   return {
@@ -357,6 +434,8 @@ export function historyOption(rows: HistoryRow[]): ChartOption {
         splitNumber: 2,
         min: priceAxisMin(rows.map((r) => r.preis_ct ?? Number.NaN)),
         scale: true,
+        // the floor sits off the label step (e.g. 5 under 10): leave it unlabeled instead of colliding
+        axisLabel: { hideOverlap: true, showMinLabel: false },
       },
     ],
     axisPointer: { link: [{ xAxisIndex: "all" }] },
@@ -368,7 +447,9 @@ export function historyOption(rows: HistoryRow[]): ChartOption {
         const r = byStart.get(t - (t % QUARTER_MS));
         if (!r) return "";
         const plan = r.plan_aktion ? ACTIONS[r.plan_aktion]?.name : "–";
-        const done = r.aktion ? ACTIONS[r.aktion]?.name : "–";
+        const done = r.aktion
+          ? `${ACTIONS[r.aktion]?.name}${r.aktion === "h" && byHand(r.start) ? " (von Hand)" : OUTSIDE.has(r.aktion) ? " (von außen)" : ""}`
+          : "–";
         return (
           `<b>${time(r.start)}–${time(r.start + QUARTER_MS)}</b><br>` +
           `Geplant: ${plan}<br>Ausgeführt: ${done}<br>` +
@@ -415,7 +496,6 @@ export function historyOption(rows: HistoryRow[]): ChartOption {
 
 /** Savings per day: measured and forecast (EUR). */
 export function savingsOption(days: string[], measured: (number | null)[], forecast: (number | null)[]): ChartOption {
-  // start at the first day with data
   const first = days.findIndex((_, i) => measured[i] != null || forecast[i] != null);
   if (first > 0) {
     days = days.slice(first);
@@ -423,7 +503,7 @@ export function savingsOption(days: string[], measured: (number | null)[], forec
     forecast = forecast.slice(first);
   }
   return {
-    grid: { top: 28, left: 44, right: 12, bottom: 28 },
+    grid: { top: 14, left: 56, right: 12, bottom: 28 },
     tooltip: {
       trigger: "axis",
       valueFormatter: (v: number | null) => (v == null ? "–" : `${num(v, 2)} €`),
@@ -436,7 +516,14 @@ export function savingsOption(days: string[], measured: (number | null)[], forec
         splitLine: { show: false },
       },
     ],
-    yAxis: [{ type: "value", name: "€", ...axisStyle(), splitNumber: 3 }],
+    yAxis: [
+      {
+        type: "value",
+        ...axisStyle(),
+        splitNumber: 3,
+        axisLabel: { hideOverlap: true, formatter: (v: number) => `${num(v, v % 1 ? 2 : 0)} €` },
+      },
+    ],
     series: [
       { name: "Gemessen", type: "bar", data: measured, itemStyle: { color: COLORS.measured, borderRadius: [3, 3, 0, 0] } },
       { name: "Vom Plan versprochen", type: "bar", data: forecast, itemStyle: { color: COLORS.forecast, borderRadius: [3, 3, 0, 0] } },
@@ -447,8 +534,8 @@ export function savingsOption(days: string[], measured: (number | null)[], forec
 /** Load profile: 24 hourly values in W, the current hour highlighted. */
 export function profileOption(profile: number[], hour: number): ChartOption {
   return {
-    grid: { top: 24, left: 44, right: 12, bottom: 24 },
-    tooltip: { trigger: "axis", valueFormatter: (v: number) => `${Math.round(v)} W` },
+    grid: { top: 12, left: 64, right: 12, bottom: 24 },
+    tooltip: { trigger: "axis", valueFormatter: (v: number) => `${num(v, 0)} W` },
     xAxis: [
       {
         type: "category",
@@ -457,13 +544,20 @@ export function profileOption(profile: number[], hour: number): ChartOption {
         splitLine: { show: false },
       },
     ],
-    yAxis: [{ type: "value", name: "W", ...axisStyle(), splitNumber: 3 }],
+    yAxis: [
+      {
+        type: "value",
+        ...axisStyle(),
+        splitNumber: 3,
+        axisLabel: { hideOverlap: true, formatter: (v: number) => `${num(v, 0)} W` },
+      },
+    ],
     series: [
       {
         type: "bar",
         data: profile.map((v, h) => ({
           value: v,
-          itemStyle: { color: COLORS.load, opacity: h === hour ? 1 : 0.4, borderRadius: [3, 3, 0, 0] },
+          itemStyle: { color: COLORS.load, opacity: h === hour ? 1 : 0.55, borderRadius: [3, 3, 0, 0] },
         })),
       },
     ],

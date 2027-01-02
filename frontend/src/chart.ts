@@ -33,7 +33,7 @@ export function define(name: string, cls: CustomElementConstructor): void {
   if (!customElements.get(name)) customElements.define(name, cls);
 }
 
-/** ECharts in a Lit element: follows the theme colors and the size of its container. */
+/** ECharts in a Lit element: follows the Household Balance Sheet theme tokens and container size. */
 export class EmsChart extends LitElement {
   @property({ attribute: false }) option?: ChartOption;
   @property({ type: Number }) height = 300;
@@ -86,28 +86,43 @@ export class EmsChart extends LitElement {
 
   private apply(): void {
     if (!this.chart || !this.option) return;
-    const text = cssVar(this, "--primary-text-color", "#212121");
-    const muted = cssVar(this, "--secondary-text-color", "#727272");
-    const line = cssVar(this, "--divider-color", "rgba(128,128,128,0.25)");
-    const bg = cssVar(this, "--card-background-color", "#fff");
+    const text = cssVar(this, "--ems-ink", cssVar(this, "--primary-text-color", "#16221e"));
+    const muted = cssVar(this, "--ems-ink-muted", cssVar(this, "--secondary-text-color", "#4a5b54"));
+    const line = cssVar(this, "--ems-rule-strong", cssVar(this, "--divider-color", "rgba(128,128,128,0.3)"));
+    const split = cssVar(this, "--ems-rule", "rgba(128,128,128,0.18)");
+    const bg = cssVar(this, "--ems-surface", cssVar(this, "--card-background-color", "#fcfbf8"));
     const axes = (a: unknown) =>
       (Array.isArray(a) ? a : a ? [a] : []).map((x: Record<string, any>) => ({
         ...x,
-        axisLabel: { color: muted, fontSize: 13, ...x.axisLabel },
-        nameTextStyle: { color: muted, fontSize: 13, ...x.nameTextStyle },
+        axisLine: x.axisLine?.show === false ? x.axisLine : { lineStyle: { color: line }, ...x.axisLine },
+        splitLine:
+          x.splitLine?.show === false
+            ? x.splitLine
+            : { lineStyle: { color: split, type: "dashed" }, ...x.splitLine },
+        axisLabel: {
+          color: x.type === "category" && x.gridIndex === 1 ? text : muted,
+          fontSize: 12,
+          ...x.axisLabel,
+          ...(x.type === "category" && x.gridIndex === 1 ? { color: text } : {}),
+        },
+        nameTextStyle: { color: text, fontSize: 12, ...x.nameTextStyle, ...(x.nameTextStyle?.fontWeight ? { color: text } : {}) },
       }));
     const option = this.option as Record<string, unknown>;
     this.chart.setOption(
       {
         backgroundColor: "transparent",
         // a canvas cannot resolve "inherit": pass the computed family, or text falls back to 10px
-        textStyle: { color: text, fontFamily: getComputedStyle(this).fontFamily || "sans-serif", fontSize: 13 },
+        textStyle: { color: text, fontFamily: getComputedStyle(this).fontFamily || "sans-serif", fontSize: 12 },
         animation: false,
         ...option,
         tooltip: {
           backgroundColor: bg,
           borderColor: line,
-          textStyle: { color: text },
+          borderWidth: 1,
+          padding: [10, 13],
+          textStyle: { color: text, fontSize: 13 },
+          extraCssText:
+            "border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); font-variant-numeric: tabular-nums;",
           confine: true,
           ...(option.tooltip as object),
         },
@@ -124,8 +139,8 @@ define("ems-chart", EmsChart);
 /** Axis defaults that follow the theme. */
 export function axisStyle(): Record<string, unknown> {
   return {
-    axisLine: { lineStyle: { color: "rgba(128,128,128,0.4)" } },
+    axisLine: { lineStyle: { color: "rgba(128,128,128,0.38)" } },
     axisLabel: { hideOverlap: true },
-    splitLine: { lineStyle: { color: "rgba(128,128,128,0.15)", type: "dashed" } },
+    splitLine: { lineStyle: { color: "rgba(128,128,128,0.16)", type: "dashed" } },
   };
 }

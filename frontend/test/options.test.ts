@@ -61,8 +61,17 @@ describe("plan price axis", () => {
     slots.forEach((s) => (s[8] = 5)); // value far below the prices (30–32 ct)
     const o = planOption(slots, T0) as any;
     expect(o.yAxis[0].min).toBe(25);
-    expect(o.series.find((s: any) => s.name === "1 kWh im Akku")).toBeUndefined();
+    expect(o.series.find((s: any) => s.name === "Wert einer kWh im Akku")).toBeUndefined();
     expect(o.tooltip.formatter([{ axisValue: T0 + 60_000 }])).toContain("5 ct wert"); // still in the details
+  });
+
+  it("overlays the battery value threshold line when it sits within the price range", () => {
+    const slots = [slot(0), slot(1), slot(2)];
+    slots.forEach((s) => (s[8] = 31));
+    const o = planOption(slots, T0) as any;
+    const threshold = o.series.find((s: any) => s.name === "Wert einer kWh im Akku");
+    expect(threshold).toBeDefined();
+    expect(threshold.data).toHaveLength(3);
   });
 });
 
@@ -103,8 +112,8 @@ describe("planOption", () => {
     const o = planOption(slots, T0) as any;
     const price = o.series.find((s: any) => s.name === "Preis");
     const colors = price.data.map((d: any) => d.itemStyle.color);
-    expect(colors[0]).toBe("rgb(46,157,74)"); // cheapest: green
-    expect(colors[4]).toBe("rgb(217,68,47)"); // most expensive: red
+    expect(colors[0]).toBe("rgb(40,132,86)"); // cheapest: mineral sage
+    expect(colors[4]).toBe("rgb(200,70,50)"); // most expensive: brick terracotta
     const strip = o.series.find((s: any) => s.type === "custom");
     expect(strip.data.filter((d: any) => d[1] === 1).map((d: any) => d[2])).toEqual(["n", "h", "h", "l", "n"]);
     expect(strip.data.filter((d: any) => d[1] === 0).map((d: any) => d[2])).toEqual(["-", "-", "-", "pv", "pv"]);
@@ -129,7 +138,7 @@ describe("planOption", () => {
     expect(priceLevel(60, 41, 82)).toBe("mittel");
     expect(priceLevel(80, 41, 82)).toBe("teuer");
     expect(priceLevel(30, 30, 30)).toBe("mittel");
-    expect(priceColor(61.5, 41, 82)).toBe("rgb(242,183,5)");
+    expect(priceColor(61.5, 41, 82)).toBe("rgb(214,148,22)");
   });
 
   it("finds the lowest planned state of charge", () => {

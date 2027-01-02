@@ -35,6 +35,10 @@ const ACTOR: Record<string, string> = {
   Hinweis: "EMS",
 };
 const ACTOR_FILTERS = ["Alle", "Du", "EMS", "von außen"] as const;
+/** Origin-tag style per actor, the same marks the Plan uses for who acted. */
+const ACTOR_TAG: Record<string, string> = { Du: "manual", EMS: "ems", "von außen": "external" };
+/** Logbook cause kinds: the user, the EMS automation, outside changes. */
+const KIND_TAG: Record<string, string> = { user: "manual", automation: "ems", external: "external" };
 
 export interface Entry {
   zeit: string;
@@ -76,6 +80,7 @@ export class EmsLogView extends LitElement {
   @state() private logbookError?: string;
   @state() private outages = false;
   @state() private actor: string = "Alle";
+  @property({ type: Boolean }) dark = false;
   private raw: Parameters<typeof logbookRows>[0] = [];
 
   static styles = [cardStyles];
@@ -104,36 +109,6 @@ export class EmsLogView extends LitElement {
 
   render() {
     return html`<style>
-        .chips {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 6px;
-          margin-bottom: 8px;
-        }
-        .chips button {
-          font: inherit;
-          font-size: 0.875rem;
-          min-height: 44px;
-          border: 1px solid var(--divider-color);
-          background: transparent;
-          color: var(--primary-text-color);
-          border-radius: 999px;
-          padding: 0 14px;
-          cursor: pointer;
-        }
-        .chips button[aria-pressed="true"] {
-          background: var(--ems-accent);
-          border-color: var(--ems-accent);
-          color: #fff;
-        }
-        .chips label {
-          margin-left: auto;
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          min-height: 44px;
-        }
         .entries {
           list-style: none;
           margin: 0;
@@ -141,54 +116,90 @@ export class EmsLogView extends LitElement {
         }
         .entries li {
           display: grid;
-          grid-template-columns: 7.5rem 1fr;
-          gap: 2px 12px;
-          padding: 10px 0;
-          border-bottom: 1px solid var(--divider-color);
+          grid-template-columns: 7.5rem minmax(0, 1fr);
+          gap: 3px 14px;
+          padding: 11px 0;
+          border-bottom: 1px solid var(--ems-rule);
+        }
+        .entries .t {
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+          color: var(--ems-ink-muted);
+        }
+        .entries .body {
+          display: grid;
+          gap: 3px;
+          min-width: 0;
         }
         .entries .meta {
           display: flex;
           flex-wrap: wrap;
-          gap: 2px 10px;
+          gap: 4px 8px;
           align-items: center;
         }
         .entries .kind {
           display: inline-flex;
           align-items: center;
-          gap: 4px;
-          font-weight: 600;
+          gap: 5px;
+          font-weight: 700;
         }
         .entries ha-icon {
           --mdc-icon-size: 18px;
-          color: var(--secondary-text-color);
+          color: var(--ems-ink-muted);
         }
-        .entries li.error ha-icon {
-          color: var(--error-color);
+        .entries li.error .kind ha-icon {
+          color: var(--ems-error);
         }
         .entries li.external {
-          background: color-mix(in srgb, var(--warning-color, #ffa600) 12%, transparent);
-          margin: 0 -8px;
-          padding-left: 8px;
-          padding-right: 8px;
-          border-radius: 8px;
+          background: var(--ems-warning-bg);
+          border: 1px solid color-mix(in srgb, var(--ems-warning) 40%, transparent);
+          border-radius: var(--ems-radius-control, 8px);
+          margin: 4px -10px;
+          padding-left: 10px;
+          padding-right: 10px;
         }
-        .entries .day {
-          grid-template-columns: 1fr;
-          font-weight: 600;
-          padding-top: 16px;
-          border-bottom: none;
+        .entries li.day {
+          display: block;
+          font-size: 0.84rem;
+          font-weight: 700;
+          color: var(--ems-ink-muted);
+          padding: 18px 0 6px;
+          border-bottom: 1px solid var(--ems-rule-strong);
+        }
+        .entries li.day:first-child {
+          padding-top: 0;
+        }
+        .segmented label {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 44px;
+          cursor: pointer;
+        }
+        .segmented input[type="checkbox"] {
+          width: 18px;
+          height: 18px;
+          margin: 0;
+          accent-color: var(--ems-accent);
+        }
+        .pair {
+          display: grid;
+          gap: 16px;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+          align-items: start;
         }
         @media (max-width: 600px) {
           .entries li {
-            grid-template-columns: 1fr;
+            grid-template-columns: minmax(0, 1fr);
           }
-        }
-        code {
-          font-size: 0.85em;
+          .segmented .aside {
+            margin-left: 0;
+          }
         }
       </style>
       <div class="grid">
-        ${this.renderDecisions()} ${this.renderLogbook()} ${this.renderRules()} ${this.renderDiagnosis()}
+        ${this.renderDecisions()} ${this.renderLogbook()}
+        <div class="pair wide">${this.renderRules()} ${this.renderDiagnosis()}</div>
       </div>`;
   }
 
@@ -207,10 +218,10 @@ export class EmsLogView extends LitElement {
     const shown = decisions(entries, this.actor);
     return html`<section class="card wide" aria-labelledby="dec-title">
       <h2 id="dec-title"><ha-icon icon="mdi:clipboard-text-clock-outline"></ha-icon>Entscheidungen</h2>
-      <p class="muted small" style="margin-top:0">
+      <p class="muted small" style="margin:0 0 12px">
         Was entschieden und geschaltet wurde, mit Akkustand und Strompreis in dem Moment. Neueste oben.
       </p>
-      <div class="chips" role="group" aria-label="Nach Auslöser filtern">
+      <div class="segmented" role="group" aria-label="Nach Auslöser filtern">
         ${ACTOR_FILTERS.map(
           (a) =>
             html`<button aria-pressed=${this.actor === a} @click=${() => (this.actor = a)}>${a}</button>`,
@@ -222,20 +233,22 @@ export class EmsLogView extends LitElement {
               const t = toMs(e.zeit);
               const older = shown[i + 1]?.item;
               const modeChanged = e.modus && older && older.modus !== e.modus;
-              return html`<li class=${e.art === "Fehler" ? "error" : ""}>
-                <span class="muted num-tab">${t ? dateTime(t) : ""}</span>
-                <span class="meta">
-                  <span class="kind"><ha-icon icon=${ICONS[e.art] ?? "mdi:circle-small"}></ha-icon>${e.art}</span>
-                  <span class="muted small">${ACTOR[e.art] ?? "EMS"}${count > 1 ? ` · ${count}× hintereinander` : ""}</span>
+              const actor = ACTOR[e.art] ?? "EMS";
+              return html`<li class=${e.art === "Fehler" ? "error" : actor === "von außen" ? "external" : ""}>
+                <span class="t">${t ? dateTime(t) : ""}</span>
+                <span class="body">
+                  <span class="meta">
+                    <span class="kind"><ha-icon icon=${ICONS[e.art] ?? "mdi:circle-small"}></ha-icon>${e.art}</span>
+                    <span class="origin-tag ${e.art === "Fehler" ? "error" : ACTOR_TAG[actor] ?? ""}">${actor}</span>
+                    ${count > 1 ? html`<span class="muted small">${count}× hintereinander</span>` : nothing}
+                  </span>
+                  <span>${e.text}</span>
+                  <span class="muted small num-tab"
+                    >Akku ${e.soc ?? "–"} % · Strom ${e.preis != null ? ct(e.preis) : "–"}${modeChanged
+                      ? ` · ab hier Modus „${e.modus}“`
+                      : ""}</span
+                  >
                 </span>
-                <span></span>
-                <span>${e.text}</span>
-                <span></span>
-                <span class="muted small num-tab"
-                  >Akku ${e.soc ?? "–"} % · Strom ${e.preis != null ? ct(e.preis) : "–"}${modeChanged
-                    ? ` · ab hier Modus „${e.modus}“`
-                    : ""}</span
-                >
               </li>`;
             })}
           </ul>`
@@ -250,12 +263,12 @@ export class EmsLogView extends LitElement {
     let lastDay = "";
     return html`<section class="card wide" aria-labelledby="logbook-title">
       <h2 id="logbook-title"><ha-icon icon="mdi:format-list-bulleted"></ha-icon>Logbuch</h2>
-      <p class="muted small" style="margin-top:0">
+      <p class="muted small" style="margin:0 0 12px;max-width:78ch">
         Jede Änderung an Modus, Soll, Wechselrichter und Freigaben – und wer sie ausgelöst hat. Hervorgehoben und mit
         „von außen“ markiert: Änderungen am Wechselrichter, die nicht vom EMS kamen (z. B. Hersteller-App,
         Stromanbieter, von Hand).
       </p>
-      <div class="chips" role="group" aria-label="Zeitraum">
+      <div class="segmented" role="group" aria-label="Zeitraum">
         ${RANGES.map(
           ([h, label]) =>
             html`<button
@@ -268,7 +281,7 @@ export class EmsLogView extends LitElement {
               ${label}
             </button>`,
         )}
-        <label class="small"
+        <label class="small aside"
           ><input
             type="checkbox"
             .checked=${this.outages}
@@ -294,12 +307,16 @@ export class EmsLogView extends LitElement {
                 lastDay = day;
                 return html`${header ? html`<li class="day">${day}</li>` : nothing}
                   <li class=${r.kind}>
-                    <span class="muted num-tab">${time(r.ms)}</span>
-                    <span><b>${r.name}</b> ${r.what}</span>
-                    <span></span>
-                    <span class="muted small meta"
-                      ><ha-icon icon=${KIND_ICON[r.kind]}></ha-icon>${r.by}</span
-                    >
+                    <span class="t">${time(r.ms)}</span>
+                    <span class="body">
+                      <span><b>${r.name}</b> ${r.what}</span>
+                      <span class="meta">
+                        <span class="origin-tag ${KIND_TAG[r.kind] ?? ""}"
+                          ><ha-icon icon=${KIND_ICON[r.kind]} style="--mdc-icon-size:15px;color:inherit"></ha-icon
+                          >${r.by}</span
+                        >
+                      </span>
+                    </span>
                   </li>`;
               })}
             </ul>`
@@ -313,7 +330,7 @@ export class EmsLogView extends LitElement {
     if (!this.config.entitaeten.modus) return nothing;
     return html`<section class="card" aria-labelledby="rules-title">
       <h2 id="rules-title"><ha-icon icon="mdi:shield-lock-outline"></ha-icon>Regeln der Steuerung</h2>
-      <ul class="small" style="line-height:1.5;padding-left:1.2em;margin:0">
+      <ul class="facts small">
         <li>Ohne deine Entscheidung gilt „Nur planen“.</li>
         <li>Gefragt wird nur bei Aktionen, die mindestens 5 ct sparen.</li>
         <li>„Entladung gesperrt“ heißt: Der Akku gibt nichts ab, die PV lädt ihn weiter.</li>
@@ -334,10 +351,20 @@ export class EmsLogView extends LitElement {
     const computed = toMs(plan?.attributes.berechnet);
     return html`<section class="card" aria-labelledby="diag-title">
       <h2 id="diag-title"><ha-icon icon="mdi:stethoscope"></ha-icon>Diagnose</h2>
-      <p class="small" style="margin-top:0">
-        Letzter Plan: ${computed ? dateTime(computed) : "–"}, Rechenzeit ${plan?.attributes.rechenzeit_ms ?? "–"} ms ·
-        Version ${this.config.version}
-      </p>
+      <div class="ledger">
+        <div class="ledger-cell">
+          <p class="ledger-label">Letzter Plan</p>
+          <div class="num-tab" style="font-weight:700">${computed ? dateTime(computed) : "–"}</div>
+        </div>
+        <div class="ledger-cell">
+          <p class="ledger-label">Rechenzeit</p>
+          <div class="num-tab" style="font-weight:700">${plan?.attributes.rechenzeit_ms ?? "–"} ms</div>
+        </div>
+        <div class="ledger-cell">
+          <p class="ledger-label">Version</p>
+          <div class="num-tab" style="font-weight:700">${this.config.version}</div>
+        </div>
+      </div>
       <details>
         <summary>Alle Entitäten und ihr Zustand</summary>
         <div class="scroll">
@@ -352,7 +379,7 @@ export class EmsLogView extends LitElement {
                       ? st.state === "unavailable" || st.state === "unknown"
                         ? html`<b>${plainState(st.state)}</b>`
                         : html`<span class="muted">${st.state}</span>`
-                      : html`<b style="color:var(--error-color)">fehlt</b>`}
+                      : html`<span class="origin-tag error">fehlt</span>`}
                   </td>
                 </tr>`,
             )}
